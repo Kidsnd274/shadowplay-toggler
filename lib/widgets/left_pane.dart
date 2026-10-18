@@ -9,6 +9,7 @@ import '../providers/nvidia_defaults_provider.dart';
 import '../providers/detected_rules_provider.dart';
 import '../providers/search_provider.dart';
 import '../providers/selected_tab_provider.dart';
+import 'batch_action_bar.dart';
 import 'detected_rules_tab.dart';
 import 'managed_rules_tab.dart';
 import 'nvidia_defaults_tab.dart';
@@ -143,9 +144,24 @@ class _LeftPaneState extends ConsumerState<LeftPane>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _SearchField(
-              controller: _searchController,
-              focusNode: _searchFocus,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 10, 4, 6),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: _SearchField(
+                      controller: _searchController,
+                      focusNode: _searchFocus,
+                    ),
+                  ),
+                  // Managed-list actions live beside the search field so
+                  // they take no vertical space from the list.
+                  if (ref.watch(selectedTabProvider) == LeftPaneTab.managed)
+                    const ManagedListActions()
+                  else
+                    const SizedBox(width: 6),
+                ],
+              ),
             ),
             _LeftPaneTabBar(controller: _tabController),
             Expanded(
@@ -175,44 +191,38 @@ class _SearchField extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(10, 10, 10, 6),
-      child: SizedBox(
-        height: 36,
-        child: TextField(
-          controller: controller,
-          focusNode: focusNode,
-          style: theme.textTheme.bodyMedium,
-          decoration: InputDecoration(
-            isDense: true,
-            hintText: 'Search profiles…',
-            prefixIcon: const Icon(Icons.search, size: 18),
-            prefixIconConstraints: const BoxConstraints(
-              minWidth: 32,
-              minHeight: 32,
-            ),
-            suffixIcon: ValueListenableBuilder<TextEditingValue>(
-              valueListenable: controller,
-              builder: (context, value, _) {
-                if (value.text.isEmpty) return const SizedBox.shrink();
-                return IconButton(
-                  iconSize: 16,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(
-                    minWidth: 32,
-                    minHeight: 32,
-                  ),
-                  splashRadius: 16,
-                  tooltip: 'Clear',
-                  icon: const Icon(Icons.close),
-                  onPressed: controller.clear,
-                );
-              },
-            ),
-            contentPadding: const EdgeInsets.symmetric(
-              horizontal: 4,
-              vertical: 8,
-            ),
+    return SizedBox(
+      height: 36,
+      child: TextField(
+        controller: controller,
+        focusNode: focusNode,
+        style: theme.textTheme.bodyMedium,
+        decoration: InputDecoration(
+          isDense: true,
+          hintText: 'Search profiles…',
+          prefixIcon: const Icon(Icons.search, size: 18),
+          prefixIconConstraints: const BoxConstraints(
+            minWidth: 32,
+            minHeight: 32,
+          ),
+          suffixIcon: ValueListenableBuilder<TextEditingValue>(
+            valueListenable: controller,
+            builder: (context, value, _) {
+              if (value.text.isEmpty) return const SizedBox.shrink();
+              return IconButton(
+                iconSize: 16,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                splashRadius: 16,
+                tooltip: 'Clear',
+                icon: const Icon(Icons.close),
+                onPressed: controller.clear,
+              );
+            },
+          ),
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 4,
+            vertical: 8,
           ),
         ),
       ),
@@ -247,9 +257,8 @@ class _LeftPaneTabBar extends ConsumerWidget {
       ),
       child: TabBar(
         controller: controller,
-        isScrollable: true,
-        tabAlignment: TabAlignment.start,
-        labelPadding: const EdgeInsets.symmetric(horizontal: 12),
+        isScrollable: false,
+        labelPadding: const EdgeInsets.symmetric(horizontal: 4),
         padding: EdgeInsets.zero,
         tabs: [
           _buildTab('Managed', managedCount),
@@ -261,18 +270,23 @@ class _LeftPaneTabBar extends ConsumerWidget {
   }
 
   Widget _buildTab(String label, int count) {
+    // Equal-width tabs as in v1.0.1. On very narrow panes or large text
+    // scales the label shrinks to fit instead of overflowing its third.
     return Tab(
       height: 40,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(label, style: const TextStyle(fontSize: 12)),
-          if (count > 0) ...[
-            const SizedBox(width: 6),
-            _CountBadge(count: count),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(label, style: const TextStyle(fontSize: 12)),
+            if (count > 0) ...[
+              const SizedBox(width: 6),
+              _CountBadge(count: count),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }

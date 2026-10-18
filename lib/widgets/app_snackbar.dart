@@ -20,30 +20,7 @@ class AppSnackbar {
     VoidCallback? onAction,
     Duration? duration,
   }) {
-    final theme = Theme.of(context);
-
-    final (bg, fg, icon) = switch (severity) {
-      AppNotificationSeverity.success => (
-          theme.colorScheme.primary.withValues(alpha: 0.95),
-          Colors.black,
-          Icons.check_circle_outline,
-        ),
-      AppNotificationSeverity.error => (
-          theme.colorScheme.error.withValues(alpha: 0.95),
-          Colors.white,
-          Icons.error_outline,
-        ),
-      AppNotificationSeverity.warning => (
-          const Color(0xFFFFA000),
-          Colors.black,
-          Icons.warning_amber_rounded,
-        ),
-      AppNotificationSeverity.info => (
-          const Color(0xFF546E7A),
-          Colors.white,
-          Icons.info_outline,
-        ),
-    };
+    final (bg, fg, icon) = paletteFor(Theme.of(context), severity);
 
     return SnackBar(
       backgroundColor: bg,
@@ -55,10 +32,7 @@ class AppSnackbar {
           Icon(icon, color: fg, size: 18),
           const SizedBox(width: 10),
           Expanded(
-            child: Text(
-              message,
-              style: TextStyle(color: fg, fontSize: 13),
-            ),
+            child: Text(message, style: TextStyle(color: fg, fontSize: 13)),
           ),
         ],
       ),
@@ -70,6 +44,36 @@ class AppSnackbar {
             )
           : null,
     );
+  }
+
+  /// Background, foreground and icon for [severity]. Shared with the
+  /// in-layout [NotificationArea] so both surfaces use the same colours.
+  static (Color, Color, IconData) paletteFor(
+    ThemeData theme,
+    AppNotificationSeverity severity,
+  ) {
+    return switch (severity) {
+      AppNotificationSeverity.success => (
+        theme.colorScheme.primary.withValues(alpha: 0.95),
+        Colors.black,
+        Icons.check_circle_outline,
+      ),
+      AppNotificationSeverity.error => (
+        theme.colorScheme.error.withValues(alpha: 0.95),
+        Colors.black,
+        Icons.error_outline,
+      ),
+      AppNotificationSeverity.warning => (
+        const Color(0xFFFFA000),
+        Colors.black,
+        Icons.warning_amber_rounded,
+      ),
+      AppNotificationSeverity.info => (
+        const Color(0xFF546E7A),
+        Colors.white,
+        Icons.info_outline,
+      ),
+    };
   }
 
   static Duration _defaultDurationFor(AppNotificationSeverity severity) {

@@ -49,7 +49,6 @@ class DetectedRulesTab extends ConsumerWidget {
                   runSpacing: 4,
                   children: [
                     AdoptInlineButton(rule: rule),
-                    const SizedBox(width: 6),
                     AddExclusionInlineButton(rule: rule),
                   ],
                 ),

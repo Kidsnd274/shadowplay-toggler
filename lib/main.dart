@@ -11,6 +11,7 @@ import 'providers/nvapi_provider.dart';
 import 'services/log_buffer.dart';
 import 'services/notification_service.dart';
 import 'widgets/error_boundary.dart';
+import 'widgets/startup_gate.dart';
 
 // The lifecycle listener registers itself with WidgetsBinding.instance in its
 // constructor, but we also retain the reference here so the cleanup intent is
@@ -59,13 +60,13 @@ Future<void> _bootstrap() async {
   // here eagerly loads the DLL, which is exactly what we want — the
   // first subsequent NVAPI call (via HomeScreen.initState) will reuse
   // the same BridgeFfi instance from the provider container.
-  _installBridgeLogForwarding(container);
-
-  await container.read(databaseServiceProvider).initialize();
+  var bridgeLoaded = false;
 
   _appLifecycleListener = AppLifecycleListener(
     onExitRequested: () async {
-      await container.read(nvapiProvider.notifier).shutdown();
+      if (bridgeLoaded) {
+        await container.read(nvapiProvider.notifier).shutdown();
+      }
       await container.read(databaseServiceProvider).close();
       return AppExitResponse.exit;
     },
@@ -74,7 +75,14 @@ Future<void> _bootstrap() async {
   runApp(
     UncontrolledProviderScope(
       container: container,
-      child: const ShadowPlayTogglerApp(),
+      child: StartupGate(
+        initialize: () async {
+          _installBridgeLogForwarding(container);
+          bridgeLoaded = true;
+          await container.read(databaseServiceProvider).initialize();
+        },
+        child: const ShadowPlayTogglerApp(),
+      ),
     ),
   );
 }

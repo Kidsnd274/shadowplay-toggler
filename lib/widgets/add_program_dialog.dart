@@ -148,6 +148,7 @@ class _AddProgramDialogState extends ConsumerState<_AddProgramDialog> {
       paths: [widget.exePath],
       title: 'Apply exclusion?',
       message: 'Every application on the resolved NVIDIA profile is affected.',
+      onlyIfShared: true,
     );
     if (!confirmed || !mounted || ref.read(bridgeBusyProvider)) return;
     final mutationBusy = ref.read(isMutatingProvider.notifier);

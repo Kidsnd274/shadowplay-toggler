@@ -3,6 +3,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/exclusion_rule.dart';
 import '../providers/selected_rule_provider.dart';
 
+/// Below this pane width (scaled with text size) a tile's trailing actions
+/// move onto their own line under the title.
+const double _kInlineTrailingMinWidth = 380;
+
 /// Which source badge to show on a list tile.
 enum RuleSourceBadge { managed, external, nvidiaDefault }
 
@@ -22,6 +26,15 @@ class RuleListTile extends ConsumerWidget {
   final Color statusColor;
   final String? statusTooltip;
   final String? trailingHint;
+
+  /// Colour of [trailingHint]; defaults to the theme's primary accent.
+  final Color? trailingHintColor;
+
+  /// Short amber chip (e.g. "Review") shown in place of the source badge
+  /// when the row needs attention; [attentionTooltip] explains why. Keeps
+  /// rows at two lines instead of adding a hint line.
+  final String? attentionLabel;
+  final String? attentionTooltip;
 
   /// Optional tap handler for [trailingHint]. When provided, the hint text
   /// is rendered as an inline clickable link (underlined, accent color) and
@@ -48,6 +61,9 @@ class RuleListTile extends ConsumerWidget {
     required this.statusColor,
     this.statusTooltip,
     this.trailingHint,
+    this.trailingHintColor,
+    this.attentionLabel,
+    this.attentionTooltip,
     this.onTrailingHintPressed,
     this.trailingWidget,
     this.dimmed = false,
@@ -112,10 +128,19 @@ class RuleListTile extends ConsumerWidget {
             ),
           ),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              // v1.0.1 layout: actions sit inline after the badge. Stack
+              // them under the title only when the pane is too narrow for
+              // that (small window or large text scale) so nothing
+              // overflows (plan B02).
+              final stack =
+                  trailingWidget != null &&
+                  constraints.maxWidth <
+                      MediaQuery.textScalerOf(
+                        context,
+                      ).scale(_kInlineTrailingMinWidth);
+              final row = Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   if (multiSelectMode) ...[
@@ -154,6 +179,7 @@ class RuleListTile extends ConsumerWidget {
                           const SizedBox(height: 4),
                           _TrailingHint(
                             label: trailingHint!,
+                            color: trailingHintColor,
                             onPressed: onTrailingHintPressed,
                           ),
                         ],
@@ -161,14 +187,33 @@ class RuleListTile extends ConsumerWidget {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  _SourceBadge(source: sourceBadge),
+                  if (attentionLabel != null)
+                    _AttentionBadge(
+                      label: attentionLabel!,
+                      tooltip: attentionTooltip,
+                    )
+                  else
+                    _SourceBadge(source: sourceBadge),
+                  if (trailingWidget != null && !stack) ...[
+                    const SizedBox(width: 8),
+                    trailingWidget!,
+                  ],
                 ],
-              ),
-              if (trailingWidget != null) ...[
-                const SizedBox(height: 6),
-                trailingWidget!,
-              ],
-            ],
+              );
+              if (!stack) return row;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  row,
+                  const SizedBox(height: 6),
+                  Padding(
+                    // Line the actions up with the title, past the dot.
+                    padding: EdgeInsets.only(left: multiSelectMode ? 52 : 20),
+                    child: trailingWidget!,
+                  ),
+                ],
+              );
+            },
           ),
         ),
       ),
@@ -178,18 +223,20 @@ class RuleListTile extends ConsumerWidget {
 
 class _TrailingHint extends StatelessWidget {
   final String label;
+  final Color? color;
   final VoidCallback? onPressed;
 
-  const _TrailingHint({required this.label, this.onPressed});
+  const _TrailingHint({required this.label, this.color, this.onPressed});
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final color = this.color ?? theme.colorScheme.primary;
     final style = theme.textTheme.labelSmall?.copyWith(
-      color: theme.colorScheme.primary,
+      color: color,
       fontStyle: FontStyle.italic,
       decoration: onPressed != null ? TextDecoration.underline : null,
-      decorationColor: theme.colorScheme.primary,
+      decorationColor: color,
     );
 
     final text = Text(label, style: style);
@@ -276,5 +323,42 @@ class _SourceBadge extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+class _AttentionBadge extends StatelessWidget {
+  final String label;
+  final String? tooltip;
+
+  const _AttentionBadge({required this.label, this.tooltip});
+
+  @override
+  Widget build(BuildContext context) {
+    const amber = Color(0xFFFFB74D);
+    final chip = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: amber.withValues(alpha: 0.18),
+        borderRadius: BorderRadius.circular(3),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.error_outline, size: 11, color: amber),
+          const SizedBox(width: 3),
+          Text(
+            label,
+            style: const TextStyle(
+              color: amber,
+              fontSize: 10,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.3,
+            ),
+          ),
+        ],
+      ),
+    );
+    if (tooltip == null) return chip;
+    return Tooltip(message: tooltip!, child: chip);
   }
 }

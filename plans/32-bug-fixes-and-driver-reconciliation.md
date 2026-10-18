@@ -243,3 +243,29 @@ Release validation:
 - App binary reports `1.0.2+2`; installer reports product version `1.0.2`.
   SHA-256 comparisons verified the packaged executable, bridge DLL, and AOT bundle
   against the new build output.
+
+## Local startup correction — 18 October 2026
+
+The initial v1.0.2 package failed to open with a database marked schema version 1
+that already contained `intent_kind` and `attachment_path`. The duplicate-column
+exception happened before `runApp`, leaving an invisible process. This case was
+missed by the initial review's clean-v1 migration fixture.
+
+- Migration now checks existing columns and adds only missing fields. Existing
+  intent, attachment identity, rule values, and settings are retained.
+- Startup renders a first frame while initialization is pending. Native-library
+  and database failures now show diagnostic details in a window.
+- Three partial-schema migration regressions reproduced the duplicate-column
+  failures before the fix. Three startup-widget tests cover pending, synchronous
+  failure, asynchronous failure, and successful initialization.
+- A copy of the actual database migrated from version 1 to 2 with all nine
+  managed rules and all app-state rows unchanged. Full suite: **58 tests passed**;
+  static analysis: **no issues found**.
+- The Windows build, portable ZIP, and installer were rebuilt locally as
+  `1.0.2+3`. A diagnostic copy of the release executable, using an as-invoker
+  manifest solely to permit non-elevated testing, opened a visible window and
+  completed NVAPI initialization and a read-only scan of 7,993 profiles.
+  The actual database advanced to version 2 with all nine managed rows unchanged.
+  Shipped binaries retain their original administrator manifest.
+- Per user preference, the correction is local; the pushed commit and v1.0.2 tag
+  were not rewritten.

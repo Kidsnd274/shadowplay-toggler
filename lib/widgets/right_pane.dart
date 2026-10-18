@@ -1,14 +1,14 @@
-import 'profile_scope_confirmation.dart';
-import 'scan_controller.dart';
-import '../providers/scan_provider.dart';
-import '../models/rule_intent.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../constants/app_constants.dart';
 import '../models/exclusion_rule.dart';
 import '../models/managed_rule.dart';
+import '../models/rule_intent.dart';
+import '../models/scan_result.dart';
+import '../providers/database_provider.dart';
 import '../providers/detected_rules_provider.dart';
+import '../providers/scan_provider.dart';
 import '../providers/managed_rule_actions_provider.dart';
 import '../providers/managed_rules_provider.dart';
 import '../providers/profile_exclusion_state_provider.dart';
@@ -18,6 +18,8 @@ import '../services/notification_service.dart';
 import 'adopt_rule_button.dart';
 import 'advanced_editor.dart';
 import 'confirmation_dialog.dart';
+import 'profile_scope_confirmation.dart';
+import 'scan_controller.dart';
 
 /// Right-hand detail pane for the currently selected rule.
 class RightPane extends ConsumerWidget {
@@ -234,6 +236,7 @@ class _ManagedRuleDetailState extends ConsumerState<_ManagedRuleDetail> {
       message: enabled
           ? 'Apply the exclusion to this NVIDIA profile.'
           : 'Clear the override. The NVIDIA default may still exclude capture.',
+      onlyIfShared: true,
     );
     if (!confirmed || !mounted || ref.read(bridgeBusyProvider)) return;
     setState(() => _busy = true);
@@ -408,6 +411,98 @@ class _ManagedRuleDetailState extends ConsumerState<_ManagedRuleDetail> {
     );
   }
 
+  /// Records the driver's current value as this entry's saved setting.
+  /// Local only: rows migrated from v1.0.1 can't tell an explicit override
+  /// from "restore default", so the user confirms what is live now.
+  Future<void> _keepCurrentSetting(
+    ManagedRule managed,
+    ScannedRule observation,
+  ) async {
+    if (!_assertBridgeFree()) return;
+    final restore = observation.overrideCleared;
+    setState(() => _busy = true);
+    try {
+      await ref.read(managedRulesRepositoryProvider).saveRules([
+        managed.copyWith(
+          intentKind: restore ? RuleIntent.restoreDefault : RuleIntent.explicit,
+          intendedValue: restore ? 0 : observation.currentValue,
+          updatedAt: DateTime.now(),
+        ),
+      ]);
+    } catch (e) {
+      if (mounted) setState(() => _busy = false);
+      NotificationService.showError('Could not save setting: $e');
+      return;
+    }
+    await ref.read(managedRulesProvider.notifier).refresh();
+    if (!mounted) return;
+    await runScan(context, ref, silent: true);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    NotificationService.showSuccess(
+      'Saved the current setting for ${managed.exeName}.',
+    );
+  }
+
+  Widget _legacyNotice(
+    ManagedRule managed,
+    ScannedRule? observation,
+    bool locked,
+  ) {
+    final read = observation != null && observation.readSucceeded;
+    final savedExclusion =
+        managed.intendedValue == AppConstants.captureDisableValue;
+    final matches =
+        read &&
+        observation.settingPresent &&
+        observation.currentValue == managed.intendedValue;
+    // Only the standard exclusion value is offered for re-applying; a
+    // custom legacy value can be re-entered in the Advanced editor.
+    final showReapply = savedExclusion && !matches;
+    return _LegacyIntentNotice(
+      saved: savedExclusion
+          ? 'excluded from capture'
+          : _hex(managed.intendedValue),
+      driverNow: !read
+          ? 'an unknown value'
+          : !observation.settingPresent
+          ? 'no setting'
+          : _hex(observation.currentValue),
+      matches: matches,
+      showReapply: showReapply,
+      onReapply: locked ? null : () => _onToggle(managed, true),
+      onKeep: locked || !read
+          ? null
+          : () => _keepCurrentSetting(managed, observation),
+    );
+  }
+
+  String _describeSavedSetting(ManagedRule managed) {
+    switch (managed.intentKind) {
+      case RuleIntent.legacy:
+        return 'Not confirmed (saved by an older version)';
+      case RuleIntent.restoreDefault:
+        return 'NVIDIA default';
+      case RuleIntent.explicit:
+        final hex = _hex(managed.intendedValue);
+        return managed.intendedValue == AppConstants.captureDisableValue
+            ? 'Exclude from capture ($hex)'
+            : 'Custom value ($hex)';
+    }
+  }
+
+  String _describeOrigin(ScannedRule observation) {
+    if (!observation.settingPresent) return 'Not set on this profile';
+    if (observation.isCurrentPredefined) return 'NVIDIA predefined value';
+    return switch (observation.settingLocation) {
+      'current_profile' => 'Set on this profile',
+      'global_profile' => 'Inherited from the Global profile',
+      'base_profile' => 'Inherited from the Base profile',
+      'default_profile' => 'Driver default',
+      _ => 'Unknown',
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -487,22 +582,15 @@ class _ManagedRuleDetailState extends ConsumerState<_ManagedRuleDetail> {
                   observation != null &&
                   observation.readSucceeded &&
                   !observation.settingPresent,
+              valueOrigin: observation?.readSucceeded == true
+                  ? _describeOrigin(observation!)
+                  : null,
+              savedSetting: _describeSavedSetting(managed),
             ),
-            Text(
-              'Saved intent: ${managed.intentKind == RuleIntent.restoreDefault
-                  ? 'Restore NVIDIA default'
-                  : managed.intentKind == RuleIntent.legacy
-                  ? 'Legacy value - review before repair'
-                  : 'Explicit DWORD override'}',
-            ),
-            if (observation != null)
-              Text(
-                'Source: ${!observation.settingPresent
-                    ? 'No setting'
-                    : observation.isCurrentPredefined
-                    ? 'NVIDIA predefined'
-                    : observation.settingLocation}',
-              ),
+            if (managed.intentKind == RuleIntent.legacy) ...[
+              const SizedBox(height: 12),
+              _legacyNotice(managed, observation, rowLocked),
+            ],
             const SizedBox(height: 20),
             _ToggleRow(
               enabled: exclusionEnabled,
@@ -521,7 +609,7 @@ class _ManagedRuleDetailState extends ConsumerState<_ManagedRuleDetail> {
                         'skip this executable. Toggle off to clear the '
                         'override without losing the profile from your '
                         'watched list.'
-                  : 'The effective value does not match the exclusion value. Capture behaves as it '
+                  : 'Exclusion is not active — NVIDIA capture behaves as it '
                         'normally would for this executable. The profile is '
                         'still watched; toggle on to re-apply.',
               style: theme.textTheme.bodySmall,
@@ -777,16 +865,121 @@ class _StatusBadge extends StatelessWidget {
   }
 }
 
+/// Review prompt for entries migrated from v1.0.1, which never recorded
+/// whether a value was an explicit choice. Shows what was saved next to
+/// what the driver has now and offers both ways to settle it.
+class _LegacyIntentNotice extends StatelessWidget {
+  final String saved;
+  final String driverNow;
+  final bool matches;
+
+  /// Offer re-applying the saved exclusion (a driver write).
+  final bool showReapply;
+  final VoidCallback? onReapply;
+
+  /// Record the driver's current value as the saved setting (local only).
+  final VoidCallback? onKeep;
+
+  const _LegacyIntentNotice({
+    required this.saved,
+    required this.driverNow,
+    required this.matches,
+    required this.showReapply,
+    required this.onReapply,
+    required this.onKeep,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    const amber = Color(0xFFFFB74D);
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 10, 8),
+      decoration: BoxDecoration(
+        color: amber.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: amber.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Icon(Icons.history, size: 18, color: amber),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Confirm this profile\'s setting',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      matches
+                          ? 'Saved by an older version as $saved. The driver '
+                                'still has that value.'
+                          : 'Saved by an older version as $saved, but the '
+                                'driver now has $driverNow. A driver update '
+                                'can clear profile settings.',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              TextButton(
+                onPressed: onKeep,
+                style: TextButton.styleFrom(foregroundColor: amber),
+                child: Text(matches ? 'Confirm' : 'Keep driver\'s value'),
+              ),
+              if (showReapply)
+                FilledButton.icon(
+                  onPressed: onReapply,
+                  icon: const Icon(Icons.visibility_off_outlined, size: 16),
+                  label: const Text('Re-enable exclusion'),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+String _hex(int value) =>
+    '0x${value.toRadixString(16).toUpperCase().padLeft(8, '0')}';
+
 class _FieldsBlock extends StatelessWidget {
   final ExclusionRule rule;
   final int? effectiveValue;
   final bool valueUnknown;
   final bool valueAbsent;
+
+  /// Where the effective value comes from (this profile, inherited, ...).
+  final String? valueOrigin;
+
+  /// What this app saved for the entry; managed rules only.
+  final String? savedSetting;
+
   const _FieldsBlock({
     required this.rule,
     required this.effectiveValue,
     this.valueUnknown = false,
     this.valueAbsent = false,
+    this.valueOrigin,
+    this.savedSetting,
   });
 
   @override
@@ -809,8 +1002,10 @@ class _FieldsBlock extends StatelessWidget {
               ? 'Not set (default)'
               : valueUnknown || effectiveValue == null
               ? 'Unknown'
-              : '0x${effectiveValue!.toRadixString(16).toUpperCase().padLeft(8, '0')}',
+              : _hex(effectiveValue!),
         ),
+        if (valueOrigin != null) _KeyValue('Value origin', valueOrigin!),
+        if (savedSetting != null) _KeyValue('Saved setting', savedSetting!),
         _KeyValue('Source', switch (rule.source) {
           ExclusionSource.managed => 'Managed by this app',
           ExclusionSource.external => 'External override',

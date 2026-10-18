@@ -27,6 +27,9 @@ class Rules extends ManagedRulesNotifier {
   Future<List<ManagedRule>> build() async => rules;
 }
 
+final _enableAll = find.byIcon(Icons.done_all);
+final _select = find.byIcon(Icons.checklist);
+
 void main() {
   setUpAll(registerCommonFallbackValues);
   tearDown(() {
@@ -64,19 +67,25 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Enable exclusions for all (2)...'), findsOneWidget);
-    await tester.tap(find.text('Select'));
+    expect(_enableAll, findsOneWidget);
+    await tester.tap(_select);
     await tester.pumpAndSettle();
     container.read(searchProvider.notifier).state = 'a.exe';
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Select visible'));
+    // The bar's tri-state checkbox selects every visible entry.
+    await tester.tap(
+      find.descendant(
+        of: find.byType(BatchActionBar),
+        matching: find.byType(Checkbox),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(container.read(selectedRuleIdsProvider), {1});
     expect(tester.takeException(), isNull);
     // A normal focusable button can enter selection mode from the keyboard.
     container.read(multiSelectModeProvider.notifier).state = false;
     await tester.pumpAndSettle();
-    Focus.of(tester.element(find.text('Select'))).requestFocus();
+    Focus.of(tester.element(_select)).requestFocus();
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
@@ -117,7 +126,7 @@ void main() {
       await tester.pumpAndSettle();
       container.read(searchProvider.notifier).state = 'ok.exe';
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Enable exclusions for all (2)...'));
+      await tester.tap(_enableAll);
       await tester.pumpAndSettle();
       expect(find.textContaining('hidden by search'), findsOneWidget);
       expect(find.textContaining('bad.exe'), findsOneWidget);

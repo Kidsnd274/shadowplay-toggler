@@ -193,6 +193,7 @@ class _AdvancedEditorState extends ConsumerState<AdvancedEditor> {
       message: intent == RuleIntent.restoreDefault
           ? 'Restore NVIDIA default, which may still exclude capture.'
           : 'Write ${_formatHex(value)} to the entire profile.',
+      onlyIfShared: true,
     );
     if (!confirmed || !mounted || ref.read(bridgeBusyProvider)) return;
     setState(() => _busy = true);

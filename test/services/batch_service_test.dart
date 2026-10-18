@@ -28,10 +28,10 @@ void main() {
       );
     },
   );
-  test('ambiguous attachment identity refuses mutation', () async {
+  test('ambiguity the driver cannot resolve refuses mutation', () async {
     final rule = fakeManagedRule(exePath: 'a.exe');
     final repo = MemoryRules([rule]);
-    final driver = MemoryDriver([
+    final driver = _UnresolvableDriver([
       DriverProfile('A', ['a.exe'], 0),
       DriverProfile('B', ['a.exe'], 0),
     ]);
@@ -170,4 +170,14 @@ void main() {
       expect(driver.writes, 0);
     },
   );
+}
+
+/// The driver's own lookup fails, so the two inventory candidates stay
+/// ambiguous.
+class _UnresolvableDriver extends MemoryDriver {
+  _UnresolvableDriver(super.initial);
+  @override
+  Future<Map<String, dynamic>?> findApplication(String path) async => {
+    'found': false,
+  };
 }

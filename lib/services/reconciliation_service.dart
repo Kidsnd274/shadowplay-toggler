@@ -73,7 +73,9 @@ class ReconciliationService {
           ...scan.warnings,
           ...persistenceWarnings,
           if (scan.unknownManagedPaths.isNotEmpty)
-            '${scan.unknownManagedPaths.length} managed entries need verification or legacy intent review.',
+            '${scan.unknownManagedPaths.length} managed '
+                '${scan.unknownManagedPaths.length == 1 ? 'profile needs' : 'profiles need'} '
+                'a quick review; see the notes in the Managed list.',
         ],
         duration: DateTime.now().difference(started),
       );

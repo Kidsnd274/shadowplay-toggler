@@ -166,38 +166,91 @@ class AppNotice {
   const AppNotice(this.message, this.severity, this.actionLabel, this.onAction);
 }
 
-/// The notification participates in layout, so it cannot obscure a list row.
+/// Snackbar-styled notice that participates in layout instead of floating
+/// over it, so it can never obscure a list row (plan B01). Mounted at the
+/// bottom of the app shell, where v1.0.1's floating snackbars appeared.
 class NotificationArea extends StatelessWidget {
   const NotificationArea({super.key});
+
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<AppNotice?>(
     valueListenable: NotificationService.current,
     builder: (context, notice, _) {
-      if (notice == null) return const SizedBox.shrink();
-      return ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.3,
-        ),
-        child: SingleChildScrollView(
-          child: MaterialBanner(
-            content: Semantics(liveRegion: true, child: Text(notice.message)),
-            backgroundColor: notice.severity == AppNotificationSeverity.error
-                ? Theme.of(context).colorScheme.errorContainer
-                : Theme.of(context).colorScheme.surfaceContainerHighest,
-            actions: [
-              if (notice.onAction != null)
-                TextButton(
-                  onPressed: notice.onAction,
-                  child: Text(notice.actionLabel ?? 'Details'),
-                ),
-              TextButton(
-                onPressed: NotificationService.dismiss,
-                child: const Text('Dismiss'),
-              ),
-            ],
-          ),
-        ),
+      return AnimatedSize(
+        duration: const Duration(milliseconds: 150),
+        alignment: Alignment.bottomCenter,
+        child: notice == null
+            ? const SizedBox(width: double.infinity)
+            : _NoticeCard(notice: notice),
       );
     },
   );
+}
+
+class _NoticeCard extends StatelessWidget {
+  final AppNotice notice;
+  const _NoticeCard({required this.notice});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final (bg, fg, icon) = AppSnackbar.paletteFor(theme, notice.severity);
+    final buttonStyle = TextButton.styleFrom(
+      foregroundColor: fg,
+      visualDensity: VisualDensity.compact,
+      textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+    );
+    return ColoredBox(
+      color: theme.scaffoldBackgroundColor,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * 0.3,
+          ),
+          child: Material(
+            color: bg,
+            elevation: 2,
+            borderRadius: BorderRadius.circular(4),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 6, 6, 6),
+              child: Row(
+                children: [
+                  Icon(icon, color: fg, size: 18),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          notice.message,
+                          style: TextStyle(color: fg, fontSize: 13),
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (notice.onAction != null)
+                    TextButton(
+                      style: buttonStyle,
+                      onPressed: notice.onAction,
+                      child: Text(notice.actionLabel ?? 'Details'),
+                    ),
+                  // No tooltip: this sits above the Navigator, so there is
+                  // no Overlay to show one in.
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    iconSize: 18,
+                    color: fg,
+                    onPressed: NotificationService.dismiss,
+                    icon: const Icon(Icons.close, semanticLabel: 'Dismiss'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

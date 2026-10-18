@@ -22,8 +22,8 @@ class ShadowPlayTogglerApp extends StatelessWidget {
         return ErrorBoundary(
           child: Column(
             children: [
-              const NotificationArea(),
               Expanded(child: child ?? const SizedBox.shrink()),
+              const NotificationArea(),
             ],
           ),
         );

@@ -87,7 +87,7 @@ Grab the latest release from the
 6. **Back up:** use the full DRS backup for driver configuration, or export the
    managed list as JSON to preserve intent and attachment identity.
 
-After a driver change or refresh, **Repair saved intent** applies only verified
+After a driver change or refresh, **Repair** applies only verified
 mismatches. Disabled/default intent and custom DWORDs are preserved; legacy
 intent requires review. A driver-version change alone never triggers repair.
 
@@ -278,13 +278,18 @@ Saved intent distinguishes an explicit DWORD from restoring the NVIDIA default.
 Restoring default can leave capture excluded if NVIDIA's predefined value does
 so. The details view shows the observed raw value and source. Migration to SQLite
 schema 2 preserves old DWORDs and marks their intent as legacy for review; it
-never writes migration guesses to NVIDIA.
+never writes migration guesses to NVIDIA. Open a legacy entry and choose
+**Keep current setting** to save what the driver has now (no driver write), or
+use the toggle to change it.
 
-The Managed toolbar offers **Enable exclusions for all**, **Select**, and, when
-there are verified mismatches, **Repair saved intent**. Enable-all includes entries
-hidden by search. Select-visible selects only the current matches. Confirmation
-lists requested entries and all attached applications affected by profile-wide
-changes. Controls wrap at narrow widths; failed entries remain selected for retry.
+Next to the search field, the Managed tab offers **Enable all** (double-check icon),
+**Select** (checklist icon) and, when there are verified mismatches, **Repair**.
+Enable-all includes entries hidden by search; the selection bar's checkbox
+selects only the current matches. Batch and delete confirmations
+list every affected profile with all attached applications. Single-entry toggles
+and edits verify the scope first but only ask for confirmation when the profile
+is shared with other applications. Controls wrap at narrow widths; failed entries
+remain selected for retry.
 
 Enable, restore-default, and advanced DWORD writes share one mutation service.
 It verifies before and after writes, groups shared-profile batch work, saves all

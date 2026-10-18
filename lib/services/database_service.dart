@@ -74,12 +74,21 @@ class DatabaseService {
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
     if (oldVersion < 2) {
-      await db.execute(
-        "ALTER TABLE managed_rules ADD COLUMN intent_kind TEXT NOT NULL DEFAULT 'legacy'",
-      );
-      await db.execute(
-        'ALTER TABLE managed_rules ADD COLUMN attachment_path TEXT',
-      );
+      // Early builds could add these columns without advancing user_version.
+      // Inspect the schema so upgrading those databases preserves their data.
+      final columns = (await db.rawQuery(
+        'PRAGMA table_info(managed_rules)',
+      )).map((column) => (column['name'] as String).toLowerCase()).toSet();
+      if (!columns.contains('intent_kind')) {
+        await db.execute(
+          "ALTER TABLE managed_rules ADD COLUMN intent_kind TEXT NOT NULL DEFAULT 'legacy'",
+        );
+      }
+      if (!columns.contains('attachment_path')) {
+        await db.execute(
+          'ALTER TABLE managed_rules ADD COLUMN attachment_path TEXT',
+        );
+      }
     }
   }
 

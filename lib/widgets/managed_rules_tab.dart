@@ -1,10 +1,13 @@
-import '../providers/scan_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/exclusion_rule.dart';
+import '../models/managed_rule.dart';
+import '../models/rule_intent.dart';
+import '../models/scan_result.dart';
 import '../providers/managed_rules_provider.dart';
 import '../providers/multi_select_provider.dart';
 import '../providers/profile_exclusion_state_provider.dart';
+import '../providers/scan_provider.dart';
 import '../providers/search_provider.dart';
 import 'batch_action_bar.dart';
 import 'rule_list_tile.dart';
@@ -29,17 +32,25 @@ class ManagedRulesTab extends ConsumerWidget {
       error: (err, _) => _ErrorState(message: err.toString()),
       data: (rules) {
         if (rules.isEmpty) {
+          if (query.trim().isEmpty) return const _EmptyState();
+          // Keep the header while searching: "Enable all" still covers
+          // managed entries hidden by the filter.
           return Column(
             children: [
               const BatchActionBar(),
-              Expanded(
-                child: query.trim().isEmpty
-                    ? const _EmptyState()
-                    : _NoMatchState(query: query),
-              ),
+              Expanded(child: _NoMatchState(query: query)),
             ],
           );
         }
+
+        final drifted = {
+          for (final r in scan?.driftedManagedRules ?? const <ExclusionRule>[])
+            r.exePath,
+        };
+        final orphaned = {
+          for (final r in scan?.orphanedManagedRules ?? const <ExclusionRule>[])
+            r.exePath,
+        };
 
         final list = ListView.builder(
           padding: const EdgeInsets.symmetric(vertical: 4),
@@ -49,22 +60,11 @@ class ManagedRulesTab extends ConsumerWidget {
             final exclusion = ExclusionRule.fromManagedRule(managed);
             final status = _statusFor(exclusionStates[managed.exePath]);
             final ruleId = managed.id;
+            final attention = _attentionFor(managed, scan, drifted, orphaned);
             return RuleListTile(
               rule: exclusion,
-              trailingHint:
-                  scan?.unknownManagedPaths.contains(managed.exePath) == true
-                  ? 'Review saved intent / verification'
-                  : scan?.orphanedManagedRules.any(
-                          (r) => r.exePath == managed.exePath,
-                        ) ==
-                        true
-                  ? 'Driver attachment missing - still managed'
-                  : scan?.driftedManagedRules.any(
-                          (r) => r.exePath == managed.exePath,
-                        ) ==
-                        true
-                  ? 'Differs from saved intent'
-                  : null,
+              attentionLabel: attention?.label,
+              attentionTooltip: attention?.tooltip,
               sourceBadge: RuleSourceBadge.managed,
               statusColor: status.color,
               statusTooltip: status.tooltip,
@@ -88,6 +88,43 @@ class ManagedRulesTab extends ConsumerWidget {
         );
       },
     );
+  }
+
+  /// Chip for entries whose driver state needs a look; the detail pane
+  /// explains each case and offers the fix.
+  ({String label, String tooltip})? _attentionFor(
+    ManagedRule managed,
+    ScanResult? scan,
+    Set<String> drifted,
+    Set<String> orphaned,
+  ) {
+    if (scan == null) return null;
+    final path = managed.exePath;
+    if (managed.intentKind == RuleIntent.legacy) {
+      return (
+        label: 'Review',
+        tooltip: 'Saved by an older version — open to confirm its setting',
+      );
+    }
+    if (scan.unknownManagedPaths.contains(path)) {
+      return (
+        label: 'Unverified',
+        tooltip: 'The driver value could not be verified',
+      );
+    }
+    if (orphaned.contains(path)) {
+      return (
+        label: 'Missing',
+        tooltip: 'No longer attached to an NVIDIA profile — still managed',
+      );
+    }
+    if (drifted.contains(path)) {
+      return (
+        label: 'Changed',
+        tooltip: 'The driver no longer matches the saved setting',
+      );
+    }
+    return null;
   }
 
   void _toggleSelected(WidgetRef ref, int id, bool checked) {
@@ -125,7 +162,7 @@ class ManagedRulesTab extends ConsumerWidget {
     if (excluded == false) {
       return const _RuleStatus(
         color: neutralCleared,
-        tooltip: 'Effective value does not match the capture exclusion preset',
+        tooltip: 'Exclusion not active on the driver',
       );
     }
     return const _RuleStatus(

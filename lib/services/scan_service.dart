@@ -108,6 +108,7 @@ class ScanService {
       scanned: rawRules,
       managed: managedRules,
       complete: warnings.isEmpty && doc['complete'] != false,
+      resolved: await _resolveViaDriver(rawRules, managedRules),
     );
 
     return ScanResult(
@@ -131,10 +132,69 @@ class ScanService {
     );
   }
 
+  /// Inventory rows a managed rule could be attached to: an exact path
+  /// match, else bare-name attachments with the same basename.
+  List<ScannedRule> _candidates(ManagedRule rule, List<ScannedRule> scanned) {
+    final path = normalizeWindowsPath(rule.exePath);
+    final exact = scanned
+        .where(
+          (s) =>
+              s.appExePath.isNotEmpty &&
+              normalizeWindowsPath(s.appExePath) == path,
+        )
+        .toList();
+    if (exact.isNotEmpty) return exact;
+    return scanned
+        .where(
+          (s) =>
+              isBareAttachment(s.appExePath) &&
+              s.appExePath.isNotEmpty &&
+              attachmentBasename(s.appExePath) ==
+                  attachmentBasename(rule.exePath),
+        )
+        .toList();
+  }
+
+  /// Ask the driver which attachment it actually uses for a rule whose
+  /// inventory match is empty or spans several profiles. Driver updates
+  /// cause both: a second profile with the same bare name ("Brave" and
+  /// "Brave Browser" both list `brave.exe`), or a wildcard attachment
+  /// (`vegas*.exe`) replacing the exact name. This is the same lookup the
+  /// write path goes through, so reads and writes agree. Failed lookups
+  /// leave the rule ambiguous (unknown) or missing as before.
+  Future<Map<String, _DriverAttachment>> _resolveViaDriver(
+    List<ScannedRule> scanned,
+    List<ManagedRule> managed,
+  ) async {
+    final resolved = <String, _DriverAttachment>{};
+    for (final rule in managed) {
+      final profiles = _candidates(
+        rule,
+        scanned,
+      ).map((s) => s.profileName).toSet();
+      if (profiles.length == 1) continue;
+      try {
+        final found = await _nvapi.findApplication(rule.exePath);
+        final profile = found?['profileName'];
+        final app = found?['appName'];
+        if (found?['found'] == true && profile is String) {
+          resolved[rule.exePath] = (
+            profile: profile,
+            app: app is String ? app : null,
+          );
+        }
+      } catch (_) {
+        // Unresolved: classified from the inventory alone.
+      }
+    }
+    return resolved;
+  }
+
   _ClassificationBuckets _classify({
     required List<ScannedRule> scanned,
     required List<ManagedRule> managed,
     required bool complete,
+    Map<String, _DriverAttachment> resolved = const {},
   }) {
     final detected = <ExclusionRule>[];
     final defaults = <ExclusionRule>[];
@@ -145,24 +205,28 @@ class ScanService {
     final unknown = <String>{};
     final owned = <ScannedRule>{};
     for (final rule in managed) {
-      final path = normalizeWindowsPath(rule.exePath);
-      var matches = scanned
-          .where(
-            (s) =>
-                s.appExePath.isNotEmpty &&
-                normalizeWindowsPath(s.appExePath) == path,
-          )
-          .toList();
-      if (matches.isEmpty) {
+      var matches = _candidates(rule, scanned);
+      final attachment = resolved[rule.exePath];
+      if (attachment != null && matches.length > 1) {
+        matches = matches
+            .where((s) => s.profileName == attachment.profile)
+            .toList();
+      } else if (attachment != null && matches.isEmpty) {
         matches = scanned
             .where(
               (s) =>
-                  isBareAttachment(s.appExePath) &&
-                  s.appExePath.isNotEmpty &&
-                  attachmentBasename(s.appExePath) ==
-                      attachmentBasename(rule.exePath),
+                  s.profileName == attachment.profile &&
+                  (attachment.app == null ||
+                      normalizeWindowsPath(s.appExePath) ==
+                          normalizeWindowsPath(attachment.app!)),
             )
             .toList();
+      }
+      // The setting is per profile, so duplicate attachments within one
+      // profile all observe the same value.
+      if (matches.length > 1 &&
+          matches.every((s) => s.profileName == matches.first.profileName)) {
+        matches = [matches.first];
       }
       if (matches.length != 1) {
         values[rule.exePath] = null;
@@ -246,6 +310,8 @@ class ScanService {
   int _elapsedMs(DateTime started) =>
       DateTime.now().difference(started).inMilliseconds;
 }
+
+typedef _DriverAttachment = ({String profile, String? app});
 
 class _ClassificationBuckets {
   final Map<String, ScannedRule> observations;

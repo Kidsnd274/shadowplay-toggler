@@ -38,23 +38,35 @@ class _ReconciliationBannerState extends ConsumerState<ReconciliationBanner> {
     }
 
     final theme = Theme.of(context);
+    final color = theme.colorScheme.error;
+    String plural(int n, String one, String many) => n == 1 ? one : many;
+    // Only mention what actually happened; zero counts are noise.
+    final parts = [
+      if (result.driverVersionChanged)
+        'NVIDIA driver updated (${result.previousDriverVersion} → '
+            '${result.currentDriverVersion}).',
+      if (result.rulesNeedingReapply > 0)
+        '${result.rulesNeedingReapply} managed '
+            '${plural(result.rulesNeedingReapply, 'profile was', 'profiles were')} '
+            'changed outside this app.',
+      if (result.rulesOrphaned > 0)
+        '${result.rulesOrphaned} managed '
+            '${plural(result.rulesOrphaned, 'profile is', 'profiles are')} '
+            'missing from the driver.',
+      ...result.warnings,
+    ];
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      color: theme.colorScheme.error.withValues(alpha: 0.15),
+      color: color.withValues(alpha: 0.15),
       child: Row(
         children: [
-          Icon(Icons.refresh, color: theme.colorScheme.error, size: 18),
+          Icon(Icons.refresh, color: color, size: 18),
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              '${result.driverVersionChanged ? 'NVIDIA driver changed: ${result.previousDriverVersion} to ${result.currentDriverVersion}. ' : ''}'
-              '${result.rulesNeedingReapply} verified rule mismatches. '
-              '${result.rulesOrphaned} missing attachments. '
-              '${result.warnings.join(' ')}',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.error,
-              ),
+              parts.join(' '),
+              style: theme.textTheme.bodySmall?.copyWith(color: color),
             ),
           ),
           TextButton(

@@ -93,8 +93,9 @@ class RuleListTile extends ConsumerWidget {
           ref.read(selectedRuleProvider.notifier).state = rule;
         },
         onLongPress: onLongPress,
-        onSecondaryTapUp:
-            onSecondaryTap != null ? (_) => onSecondaryTap!() : null,
+        onSecondaryTapUp: onSecondaryTap != null
+            ? (_) => onSecondaryTap!()
+            : null,
         child: Container(
           decoration: BoxDecoration(
             border: Border(
@@ -111,55 +112,60 @@ class RuleListTile extends ConsumerWidget {
             ),
           ),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (multiSelectMode) ...[
-                SizedBox(
-                  width: 24,
-                  height: 24,
-                  child: Checkbox(
-                    value: isChecked,
-                    onChanged: onCheckedChanged == null
-                        ? null
-                        : (v) => onCheckedChanged!(v ?? false),
-                  ),
-                ),
-                const SizedBox(width: 8),
-              ],
-              _StatusDot(color: statusColor, tooltip: statusTooltip),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      rule.exeName,
-                      style: titleStyle,
-                      overflow: TextOverflow.ellipsis,
-                      maxLines: 1,
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      rule.profileName,
-                      style: subtitleStyle,
-                      overflow: TextOverflow.ellipsis,
-                      maxLines: 1,
-                    ),
-                    if (trailingHint != null) ...[
-                      const SizedBox(height: 4),
-                      _TrailingHint(
-                        label: trailingHint!,
-                        onPressed: onTrailingHintPressed,
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  if (multiSelectMode) ...[
+                    SizedBox(
+                      width: 24,
+                      height: 24,
+                      child: Checkbox(
+                        value: isChecked,
+                        onChanged: onCheckedChanged == null
+                            ? null
+                            : (v) => onCheckedChanged!(v ?? false),
                       ),
-                    ],
+                    ),
+                    const SizedBox(width: 8),
                   ],
-                ),
+                  _StatusDot(color: statusColor, tooltip: statusTooltip),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          rule.exeName,
+                          style: titleStyle,
+                          overflow: TextOverflow.ellipsis,
+                          maxLines: 1,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          rule.profileName,
+                          style: subtitleStyle,
+                          overflow: TextOverflow.ellipsis,
+                          maxLines: 1,
+                        ),
+                        if (trailingHint != null) ...[
+                          const SizedBox(height: 4),
+                          _TrailingHint(
+                            label: trailingHint!,
+                            onPressed: onTrailingHintPressed,
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _SourceBadge(source: sourceBadge),
+                ],
               ),
-              const SizedBox(width: 8),
-              _SourceBadge(source: sourceBadge),
               if (trailingWidget != null) ...[
-                const SizedBox(width: 8),
+                const SizedBox(height: 6),
                 trailingWidget!,
               ],
             ],
@@ -238,20 +244,20 @@ class _SourceBadge extends StatelessWidget {
     final theme = Theme.of(context);
     final (label, color, fg) = switch (source) {
       RuleSourceBadge.managed => (
-          'Managed',
-          theme.colorScheme.primary.withValues(alpha: 0.18),
-          theme.colorScheme.primary,
-        ),
+        'Managed',
+        theme.colorScheme.primary.withValues(alpha: 0.18),
+        theme.colorScheme.primary,
+      ),
       RuleSourceBadge.external => (
-          'External',
-          const Color(0xFFFFA000).withValues(alpha: 0.18),
-          const Color(0xFFFFB74D),
-        ),
+        'External',
+        const Color(0xFFFFA000).withValues(alpha: 0.18),
+        const Color(0xFFFFB74D),
+      ),
       RuleSourceBadge.nvidiaDefault => (
-          'Default',
-          Colors.blueGrey.withValues(alpha: 0.18),
-          Colors.blueGrey.shade200,
-        ),
+        'Default',
+        Colors.blueGrey.withValues(alpha: 0.18),
+        Colors.blueGrey.shade200,
+      ),
     };
 
     return Container(

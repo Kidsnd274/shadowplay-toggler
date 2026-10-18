@@ -1,3 +1,7 @@
+import 'profile_scope_confirmation.dart';
+import 'scan_controller.dart';
+import '../providers/scan_provider.dart';
+import '../models/rule_intent.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -107,8 +111,10 @@ class _ReadOnlyDetail extends ConsumerWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _HeaderRow(rule: rule, excluded: rule.currentValue ==
-                AppConstants.captureDisableValue),
+            _HeaderRow(
+              rule: rule,
+              excluded: rule.currentValue == AppConstants.captureDisableValue,
+            ),
             const SizedBox(height: 16),
             _FieldsBlock(rule: rule, effectiveValue: rule.currentValue),
             const SizedBox(height: 20),
@@ -220,9 +226,24 @@ class _ManagedRuleDetailState extends ConsumerState<_ManagedRuleDetail> {
 
   Future<void> _onToggle(ManagedRule managed, bool enabled) async {
     if (!_assertBridgeFree()) return;
+    final confirmed = await confirmProfileScope(
+      context,
+      ref,
+      paths: [managed.exePath],
+      title: enabled ? 'Enable exclusion?' : 'Restore NVIDIA default?',
+      message: enabled
+          ? 'Apply the exclusion to this NVIDIA profile.'
+          : 'Clear the override. The NVIDIA default may still exclude capture.',
+    );
+    if (!confirmed || !mounted || ref.read(bridgeBusyProvider)) return;
     setState(() => _busy = true);
+    final mutationBusy = ref.read(isMutatingProvider.notifier);
+    mutationBusy.state = true;
     final service = ref.read(managedRuleActionsServiceProvider);
     final result = await service.setExclusionEnabled(managed, enabled);
+    mutationBusy.state = false;
+    if (!mounted) return;
+    await runScan(context, ref, silent: true);
     if (!mounted) return;
     setState(() => _busy = false);
 
@@ -231,17 +252,8 @@ class _ManagedRuleDetailState extends ConsumerState<_ManagedRuleDetail> {
         result.errorMessage ?? 'Failed to update profile.',
         context: context,
       );
-      // The optimistic state we set may have been wrong; re-query.
-      await ref
-          .read(profileExclusionStateProvider.notifier)
-          .refreshExe(managed.exePath);
       return;
     }
-
-    // The driver state now matches what we just wrote.
-    ref
-        .read(profileExclusionStateProvider.notifier)
-        .setForExe(managed.exePath, enabled);
 
     await ref.read(managedRulesProvider.notifier).refresh();
     if (!mounted) return;
@@ -275,7 +287,8 @@ class _ManagedRuleDetailState extends ConsumerState<_ManagedRuleDetail> {
     final confirmed = await ConfirmationDialog.show(
       context,
       title: 'Unadopt ${managed.exeName}?',
-      message: 'Stop watching this profile from this app. The NVIDIA '
+      message:
+          'Stop watching this profile from this app. The NVIDIA '
           'profile and any setting overrides stay exactly as they are on '
           "the driver — nothing is changed on NVIDIA's side. If the "
           'exclusion is still set, the profile will reappear in the '
@@ -285,8 +298,13 @@ class _ManagedRuleDetailState extends ConsumerState<_ManagedRuleDetail> {
     if (!confirmed || !mounted) return;
 
     setState(() => _busy = true);
+    final mutationBusy = ref.read(isMutatingProvider.notifier);
+    mutationBusy.state = true;
     final service = ref.read(managedRuleActionsServiceProvider);
     final result = await service.unmanage(managed);
+    mutationBusy.state = false;
+    if (!mounted) return;
+    await runScan(context, ref, silent: true);
     if (!mounted) return;
     setState(() => _busy = false);
 
@@ -310,7 +328,9 @@ class _ManagedRuleDetailState extends ConsumerState<_ManagedRuleDetail> {
     // If the exclusion is still live on the driver, surface it back in
     // the Detected tab immediately so the user sees "where it went".
     if (wasExcluded) {
-      ref.read(detectedRulesProvider.notifier).addOrUpdateRule(
+      ref
+          .read(detectedRulesProvider.notifier)
+          .addOrUpdateRule(
             ExclusionRule(
               exePath: managed.exePath,
               exeName: managed.exeName,
@@ -342,22 +362,29 @@ class _ManagedRuleDetailState extends ConsumerState<_ManagedRuleDetail> {
       return;
     }
 
-    final confirmed = await ConfirmationDialog.show(
+    final confirmed = await confirmProfileScope(
       context,
+      ref,
+      paths: [managed.exePath],
       title: 'Delete NVIDIA profile "${managed.profileName}"?',
-      message: 'This removes the entire profile from NVIDIA\'s driver '
+      message:
+          'This removes the entire profile from NVIDIA\'s driver '
           'database, including every application attached to it and every '
           'setting override on it — not just the capture-exclusion. The '
-          'profile is also unadopted from this app. This cannot be undone '
+          'profile and ALL corresponding managed entries are removed from this app. This cannot be undone '
           'from within the app.',
-      confirmLabel: 'Delete profile',
       destructive: true,
     );
     if (!confirmed || !mounted) return;
 
     setState(() => _busy = true);
+    final mutationBusy = ref.read(isMutatingProvider.notifier);
+    mutationBusy.state = true;
     final service = ref.read(managedRuleActionsServiceProvider);
     final result = await service.deleteNvidiaProfile(managed);
+    mutationBusy.state = false;
+    if (!mounted) return;
+    await runScan(context, ref, silent: true);
     if (!mounted) return;
     setState(() => _busy = false);
 
@@ -416,8 +443,9 @@ class _ManagedRuleDetailState extends ConsumerState<_ManagedRuleDetail> {
       return const _EmptyDetail();
     }
 
-    final exclusionState =
-        ref.watch(profileExclusionStateProvider)[managed.exePath];
+    final exclusionState = ref.watch(
+      profileExclusionStateProvider,
+    )[managed.exePath];
     final bridgeBusy = ref.watch(bridgeBusyProvider);
     // Treat unknown / missing as "not excluded" for the toggle and badge —
     // the user can still flip the switch on, and we'll show a missing-
@@ -427,10 +455,14 @@ class _ManagedRuleDetailState extends ConsumerState<_ManagedRuleDetail> {
     final isPredef = managed.profileWasPredefined;
     final rowLocked = _busy || bridgeBusy;
 
+    final observation = ref
+        .watch(lastScanResultProvider)
+        ?.managedObservations[managed.exePath];
+    final rawValue = observation?.readSucceeded == true
+        ? observation?.currentValue
+        : null;
     final ruleForFields = widget.rule.copyWith(
-      currentValue: exclusionEnabled
-          ? AppConstants.captureDisableValue
-          : AppConstants.captureEnableValue,
+      currentValue: rawValue ?? widget.rule.currentValue,
       isPredefined: isPredef,
       profileName: managed.profileName,
     );
@@ -441,34 +473,57 @@ class _ManagedRuleDetailState extends ConsumerState<_ManagedRuleDetail> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _HeaderRow(rule: ruleForFields, excluded: exclusionEnabled),
+            _HeaderRow(
+              rule: ruleForFields,
+              excluded: exclusionEnabled,
+              unknown: stateUnknown,
+            ),
             const SizedBox(height: 16),
             _FieldsBlock(
               rule: ruleForFields,
-              effectiveValue: exclusionEnabled
-                  ? AppConstants.captureDisableValue
-                  : AppConstants.captureEnableValue,
+              effectiveValue: rawValue,
+              valueUnknown: rawValue == null,
+              valueAbsent:
+                  observation != null &&
+                  observation.readSucceeded &&
+                  !observation.settingPresent,
             ),
+            Text(
+              'Saved intent: ${managed.intentKind == RuleIntent.restoreDefault
+                  ? 'Restore NVIDIA default'
+                  : managed.intentKind == RuleIntent.legacy
+                  ? 'Legacy value - review before repair'
+                  : 'Explicit DWORD override'}',
+            ),
+            if (observation != null)
+              Text(
+                'Source: ${!observation.settingPresent
+                    ? 'No setting'
+                    : observation.isCurrentPredefined
+                    ? 'NVIDIA predefined'
+                    : observation.settingLocation}',
+              ),
             const SizedBox(height: 20),
             _ToggleRow(
               enabled: exclusionEnabled,
               busy: _busy,
               onChanged: rowLocked ? null : (v) => _onToggle(managed, v),
               onUnadopt: rowLocked ? null : () => _confirmUnadopt(managed),
-              onMenuAction:
-                  rowLocked ? null : (action) => _onMenuAction(managed, action),
+              onMenuAction: rowLocked
+                  ? null
+                  : (action) => _onMenuAction(managed, action),
               profileIsPredefined: isPredef,
             ),
             const SizedBox(height: 8),
             Text(
               exclusionEnabled
                   ? 'Exclusion is active — NVIDIA capture/Instant Replay '
-                      'skip this executable. Toggle off to clear the '
-                      'override without losing the profile from your '
-                      'watched list.'
-                  : 'Exclusion is cleared — NVIDIA capture behaves as it '
-                      'normally would for this executable. The profile is '
-                      'still watched; toggle on to re-apply.',
+                        'skip this executable. Toggle off to clear the '
+                        'override without losing the profile from your '
+                        'watched list.'
+                  : 'The effective value does not match the exclusion value. Capture behaves as it '
+                        'normally would for this executable. The profile is '
+                        'still watched; toggle on to re-apply.',
               style: theme.textTheme.bodySmall,
             ),
             if (stateUnknown) ...[
@@ -518,8 +573,9 @@ class _ToggleRow extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest
-            .withValues(alpha: 0.35),
+        color: theme.colorScheme.surfaceContainerHighest.withValues(
+          alpha: 0.35,
+        ),
         borderRadius: BorderRadius.circular(6),
         border: Border.all(
           color: theme.colorScheme.outlineVariant.withValues(alpha: 0.4),
@@ -611,9 +667,7 @@ class _ToggleRow extends StatelessWidget {
                   contentPadding: EdgeInsets.zero,
                   leading: Icon(
                     Icons.delete_forever_outlined,
-                    color: profileIsPredefined
-                        ? null
-                        : theme.colorScheme.error,
+                    color: profileIsPredefined ? null : theme.colorScheme.error,
                   ),
                   title: Text(
                     'Delete NVIDIA profile',
@@ -641,7 +695,12 @@ class _ToggleRow extends StatelessWidget {
 class _HeaderRow extends StatelessWidget {
   final ExclusionRule rule;
   final bool excluded;
-  const _HeaderRow({required this.rule, required this.excluded});
+  final bool unknown;
+  const _HeaderRow({
+    required this.rule,
+    required this.excluded,
+    this.unknown = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -653,9 +712,11 @@ class _HeaderRow extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(rule.exeName,
-                  style: theme.textTheme.titleLarge,
-                  overflow: TextOverflow.ellipsis),
+              Text(
+                rule.exeName,
+                style: theme.textTheme.titleLarge,
+                overflow: TextOverflow.ellipsis,
+              ),
               const SizedBox(height: 4),
               // Plan F-46: very long exe paths used to push the
               // `_StatusBadge` off the right edge of the pane because
@@ -675,7 +736,7 @@ class _HeaderRow extends StatelessWidget {
             ],
           ),
         ),
-        _StatusBadge(excluded: excluded),
+        _StatusBadge(excluded: excluded, unknown: unknown),
       ],
     );
   }
@@ -683,7 +744,8 @@ class _HeaderRow extends StatelessWidget {
 
 class _StatusBadge extends StatelessWidget {
   final bool excluded;
-  const _StatusBadge({required this.excluded});
+  final bool unknown;
+  const _StatusBadge({required this.excluded, this.unknown = false});
 
   @override
   Widget build(BuildContext context) {
@@ -691,7 +753,11 @@ class _StatusBadge extends StatelessWidget {
     final color = excluded
         ? theme.colorScheme.primary
         : theme.colorScheme.onSurface.withValues(alpha: 0.5);
-    final label = excluded ? 'Excluded' : 'Inactive';
+    final label = unknown
+        ? 'Unknown'
+        : excluded
+        ? 'Excluded'
+        : 'Inactive';
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
@@ -713,8 +779,15 @@ class _StatusBadge extends StatelessWidget {
 
 class _FieldsBlock extends StatelessWidget {
   final ExclusionRule rule;
-  final int effectiveValue;
-  const _FieldsBlock({required this.rule, required this.effectiveValue});
+  final int? effectiveValue;
+  final bool valueUnknown;
+  final bool valueAbsent;
+  const _FieldsBlock({
+    required this.rule,
+    required this.effectiveValue,
+    this.valueUnknown = false,
+    this.valueAbsent = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -732,17 +805,18 @@ class _FieldsBlock extends StatelessWidget {
         ),
         _KeyValue(
           'Current value',
-          '0x${effectiveValue.toRadixString(16).toUpperCase().padLeft(8, '0')}',
+          valueAbsent
+              ? 'Not set (default)'
+              : valueUnknown || effectiveValue == null
+              ? 'Unknown'
+              : '0x${effectiveValue!.toRadixString(16).toUpperCase().padLeft(8, '0')}',
         ),
-        _KeyValue(
-          'Source',
-          switch (rule.source) {
-            ExclusionSource.managed => 'Managed by this app',
-            ExclusionSource.external => 'External override',
-            ExclusionSource.nvidiaDefault => 'NVIDIA default',
-            ExclusionSource.inherited => 'Inherited (Base / Global)',
-          },
-        ),
+        _KeyValue('Source', switch (rule.source) {
+          ExclusionSource.managed => 'Managed by this app',
+          ExclusionSource.external => 'External override',
+          ExclusionSource.nvidiaDefault => 'NVIDIA default',
+          ExclusionSource.inherited => 'Inherited (Base / Global)',
+        }),
       ],
     );
   }
@@ -771,10 +845,7 @@ class _KeyValue extends StatelessWidget {
             ),
           ),
           Expanded(
-            child: SelectableText(
-              value,
-              style: theme.textTheme.bodyMedium,
-            ),
+            child: SelectableText(value, style: theme.textTheme.bodyMedium),
           ),
         ],
       ),

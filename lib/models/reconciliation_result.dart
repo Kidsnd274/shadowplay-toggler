@@ -1,3 +1,4 @@
+import 'scan_result.dart';
 import 'exclusion_rule.dart';
 
 /// Output of [ReconciliationService.reconcile].
@@ -10,14 +11,16 @@ import 'exclusion_rule.dart';
 /// service of the startup banner / counters; anything the Managed tab
 /// needs to render row-level badges comes from the scan providers.
 ///
-/// Driver-version tracking used to live here but was never wired up —
-/// the native bridge doesn't expose `NvAPI_SYS_GetDriverAndBranchVersion`.
-/// See F-08. Reintroduce the fields (and the `last_driver_version`
-/// `app_state` key) together with the bridge call when that lands.
 class ReconciliationResult {
-  /// True when the DRS database appears to have been wiped since the
-  /// last successful reconciliation (driver reinstall or repair).
+  /// Compatibility field, always false. Settings changes cannot prove a reset.
   final bool drsResetDetected;
+  final String? previousDriverVersion;
+  final String? currentDriverVersion;
+  final ScanResult? scan;
+  bool get driverVersionChanged =>
+      previousDriverVersion != null &&
+      currentDriverVersion != null &&
+      previousDriverVersion != currentDriverVersion;
 
   final int rulesInSync;
   final int rulesDrifted;
@@ -48,6 +51,9 @@ class ReconciliationResult {
 
   const ReconciliationResult({
     this.drsResetDetected = false,
+    this.previousDriverVersion,
+    this.currentDriverVersion,
+    this.scan,
     this.rulesInSync = 0,
     this.rulesDrifted = 0,
     this.rulesOrphaned = 0,
@@ -75,6 +81,7 @@ class ReconciliationResult {
   /// though a native scan warning is exactly the kind of signal a
   /// user would describe as an issue (F-33).
   bool get needsAttention =>
+      driverVersionChanged ||
       drsResetDetected ||
       rulesDrifted > 0 ||
       rulesOrphaned > 0 ||
@@ -95,12 +102,14 @@ class ReconciliationResult {
   }) {
     return ReconciliationResult(
       drsResetDetected: drsResetDetected ?? this.drsResetDetected,
+      previousDriverVersion: previousDriverVersion,
+      currentDriverVersion: currentDriverVersion,
+      scan: scan,
       rulesInSync: rulesInSync ?? this.rulesInSync,
       rulesDrifted: rulesDrifted ?? this.rulesDrifted,
       rulesOrphaned: rulesOrphaned ?? this.rulesOrphaned,
       rulesNeedingReapply: rulesNeedingReapply ?? this.rulesNeedingReapply,
-      managedExeLiveValues:
-          managedExeLiveValues ?? this.managedExeLiveValues,
+      managedExeLiveValues: managedExeLiveValues ?? this.managedExeLiveValues,
       detectedExternalRules:
           detectedExternalRules ?? this.detectedExternalRules,
       warnings: warnings ?? this.warnings,

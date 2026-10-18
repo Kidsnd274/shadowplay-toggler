@@ -75,6 +75,7 @@ extern "C" {
     BRIDGE_API int bridge_restore_setting_default(int profileIndex, unsigned int settingId);
     BRIDGE_API int bridge_create_profile(const char* profileName);
     BRIDGE_API int bridge_add_application(int profileIndex, const char* appName);
+    BRIDGE_API const char* bridge_apply_dword(const char* appName, unsigned int value);
     BRIDGE_API const char* bridge_apply_exclusion(const char* appName);
 
     // ── Plan 22: Remove Exclusion ──────────────────────────────────

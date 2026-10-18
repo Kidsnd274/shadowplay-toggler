@@ -1,3 +1,5 @@
+import '../models/rule_intent.dart';
+import '../providers/scan_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -6,10 +8,10 @@ import '../models/managed_rule.dart';
 import '../providers/batch_provider.dart';
 import '../providers/managed_rules_provider.dart';
 import '../providers/multi_select_provider.dart';
-import '../providers/profile_exclusion_state_provider.dart';
+import 'scan_controller.dart';
 import '../providers/reconciliation_provider.dart';
 import '../services/notification_service.dart';
-import 'confirmation_dialog.dart';
+import 'profile_scope_confirmation.dart';
 
 /// Bottom action bar for multi-select mode on the Managed list.
 ///
@@ -38,82 +40,109 @@ class _BatchActionBarState extends ConsumerState<BatchActionBar> {
     return false;
   }
 
-  Future<void> _runBatch({required bool enable}) async {
+  Future<void> _runBatch({
+    required bool enable,
+    bool allManaged = false,
+    bool repair = false,
+  }) async {
     if (!_assertBridgeFree()) return;
     final ids = ref.read(selectedRuleIdsProvider);
     final all = ref.read(managedRulesProvider).valueOrNull ?? const [];
-    final selected = all.where((r) => r.id != null && ids.contains(r.id)).toList();
+    final selected = repair
+        ? _repairable(all)
+        : all
+              .where((r) => allManaged || (r.id != null && ids.contains(r.id)))
+              .toList();
     if (selected.isEmpty) {
       NotificationService.showInfo('No profiles selected.');
       return;
     }
 
-    final verb = enable ? 'Enable' : 'Disable';
-    final confirmed = await ConfirmationDialog.show(
+    final verb = repair
+        ? 'Repair saved intent for'
+        : enable
+        ? 'Enable exclusions for'
+        : 'Restore defaults for';
+    final confirmed = await confirmProfileScope(
       context,
+      ref,
+      paths: selected.map((r) => r.exePath).toList(),
       title:
           '$verb ${selected.length} profile${selected.length == 1 ? '' : 's'}?',
-      message: enable
-          ? 'Apply the capture-exclusion setting to the selected profiles.'
-          : 'Clear the capture-exclusion setting on the selected profiles. '
-              'The profiles stay in your Managed list so you can re-enable '
-              'later.',
-      confirmLabel: verb,
+      message:
+          '${allManaged ? 'All managed entries are included, even those hidden by search.' : 'Only selected entries are requested.'} '
+          'Each setting affects every application attached to its NVIDIA profile, including unmanaged applications. '
+          '${repair
+              ? 'Apply each verified mismatch using its saved intent. Default and custom values are preserved.'
+              : enable
+              ? 'Apply capture exclusions.'
+              : 'Restore NVIDIA defaults; a default may still exclude capture.'}\n\n'
+          '${selected.map((r) => '${r.exePath} (${r.profileName})').join('\n')}',
     );
-    if (!confirmed) return;
+    if (!confirmed || !mounted || ref.read(bridgeBusyProvider)) return;
 
     setState(() => _busy = true);
+    final mutationBusy = ref.read(isMutatingProvider.notifier);
+    mutationBusy.state = true;
     try {
       final service = ref.read(batchServiceProvider);
-      final result = enable
+      final result = repair
+          ? await service.repair(selected)
+          : enable
           ? await service.batchEnable(selected)
           : await service.batchDisable(selected);
       if (!mounted) return;
       _reportResult(result, verb: verb);
-      // Optimistic live-state update, but only for rows the driver
-      // actually confirmed. A failed apply/clear leaves the DRS value
-      // at whatever it was before, so flipping the badge for a failed
-      // exePath would show the user a state the driver never reached
-      // (plan F-10). Failed rows keep their previous badge until the
-      // next scan overwrites it.
-      final stateNotifier =
-          ref.read(profileExclusionStateProvider.notifier);
-      for (final rule in selected) {
-        if (result.didFailFor(rule.exePath)) continue;
-        stateNotifier.setForExe(rule.exePath, enable);
-      }
-      await ref.read(managedRulesProvider.notifier).refresh();
-      // If everything failed, leave multi-select on so the user can
-      // retry or drill into the offenders — no point clearing the
-      // selection out from under them.
-      if (result.succeeded > 0) {
-        exitMultiSelect(ref);
-      }
+      await runScan(context, ref, silent: true);
+      if (!mounted) return;
+      final failedIds = selected
+          .where((r) => result.didFailFor(r.exePath))
+          .map((r) => r.id)
+          .whereType<int>()
+          .toSet();
+      ref.read(selectedRuleIdsProvider.notifier).state = failedIds;
+      ref.read(multiSelectModeProvider.notifier).state = failedIds.isNotEmpty;
     } finally {
-      if (mounted) setState(() => _busy = false);
+      mutationBusy.state = false;
+      if (mounted) {
+        setState(() => _busy = false);
+      }
     }
   }
 
   void _reportResult(BatchResult result, {required String verb}) {
     if (!result.hasFailures) {
       NotificationService.showSuccess(
-        '${verb}d ${result.succeeded} of ${result.total} profiles.',
+        'Completed ${result.succeeded} of ${result.total} entries. Restart affected applications.',
       );
     } else {
       NotificationService.showError(
-        '${verb}d ${result.succeeded} of ${result.total}. '
+        'Completed ${result.succeeded} of ${result.total}. '
         '${result.failed} failed.',
         details: result.errors.join('\n'),
       );
     }
   }
 
+  List<ManagedRule> _repairable(List<ManagedRule> rules) {
+    final scan = ref.read(lastScanResultProvider);
+    if (scan == null || !scan.complete) return [];
+    final drifted = scan.driftedManagedRules.map((r) => r.exePath).toSet();
+    final missing = scan.orphanedManagedRules.map((r) => r.exePath).toSet();
+    return rules
+        .where(
+          (r) =>
+              r.intentKind != RuleIntent.legacy &&
+              (drifted.contains(r.exePath) ||
+                  (missing.contains(r.exePath) &&
+                      r.intentKind == RuleIntent.explicit)),
+        )
+        .toList();
+  }
+
   Future<void> _selectAll() async {
-    final all = ref.read(managedRulesProvider).valueOrNull ?? const [];
-    final ids = all
-        .map((r) => r.id)
-        .whereType<int>()
-        .toSet();
+    final all = ref.read(filteredManagedRulesProvider).valueOrNull ?? const [];
+    final ids = all.map((r) => r.id).whereType<int>().toSet();
     ref.read(selectedRuleIdsProvider.notifier).state = ids;
   }
 
@@ -125,52 +154,88 @@ class _BatchActionBarState extends ConsumerState<BatchActionBar> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final ids = ref.watch(selectedRuleIdsProvider);
-    final all = ref.watch(managedRulesProvider).valueOrNull ?? const <ManagedRule>[];
+    final all =
+        ref.watch(managedRulesProvider).valueOrNull ?? const <ManagedRule>[];
     final bridgeBusy = ref.watch(bridgeBusyProvider);
+    final multiSelect = ref.watch(multiSelectModeProvider);
+    final visible =
+        ref.watch(filteredManagedRulesProvider).valueOrNull ??
+        const <ManagedRule>[];
     final count = ids.length;
-    final allSelected = count > 0 && count == all.length;
+    final allSelected = count > 0 && visible.every((r) => ids.contains(r.id));
     final actionsLocked = _busy || bridgeBusy;
+    ref.watch(lastScanResultProvider);
+    final repairCount = _repairable(all).length;
 
     return Material(
       color: theme.colorScheme.surfaceContainerHighest,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        child: Row(
+        child: Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Text(
-              '$count selected',
-              style: theme.textTheme.bodyMedium?.copyWith(
-                fontWeight: FontWeight.w600,
+            OutlinedButton(
+              onPressed: actionsLocked || all.isEmpty
+                  ? null
+                  : () => _runBatch(enable: true, allManaged: true),
+              child: Text('Enable exclusions for all (${all.length})...'),
+            ),
+            if (repairCount > 0)
+              TextButton(
+                onPressed: actionsLocked
+                    ? null
+                    : () => _runBatch(
+                        enable: true,
+                        allManaged: true,
+                        repair: true,
+                      ),
+                child: Text('Repair saved intent ($repairCount)'),
               ),
-            ),
-            const SizedBox(width: 12),
-            TextButton(
-              onPressed: _busy
-                  ? null
-                  : (allSelected ? _clearSelection : _selectAll),
-              child: Text(allSelected ? 'Deselect all' : 'Select all'),
-            ),
-            const Spacer(),
-            FilledButton.icon(
-              onPressed: (actionsLocked || count == 0)
-                  ? null
-                  : () => _runBatch(enable: true),
-              icon: const Icon(Icons.check_circle_outline, size: 16),
-              label: const Text('Enable'),
-            ),
-            const SizedBox(width: 8),
-            OutlinedButton.icon(
-              onPressed: (actionsLocked || count == 0)
-                  ? null
-                  : () => _runBatch(enable: false),
-              icon: const Icon(Icons.remove_circle_outline, size: 16),
-              label: const Text('Disable'),
-            ),
-            const SizedBox(width: 8),
-            TextButton(
-              onPressed: _busy ? null : () => exitMultiSelect(ref),
-              child: const Text('Cancel'),
-            ),
+            if (!multiSelect)
+              TextButton(
+                onPressed: actionsLocked || all.isEmpty
+                    ? null
+                    : () => ref.read(multiSelectModeProvider.notifier).state =
+                          true,
+                child: const Text('Select'),
+              ),
+            if (multiSelect) ...[
+              Text(
+                '$count selected',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(width: 12),
+              TextButton(
+                onPressed: _busy
+                    ? null
+                    : (allSelected ? _clearSelection : _selectAll),
+                child: Text(allSelected ? 'Deselect all' : 'Select visible'),
+              ),
+              FilledButton.icon(
+                onPressed: (actionsLocked || count == 0)
+                    ? null
+                    : () => _runBatch(enable: true),
+                icon: const Icon(Icons.check_circle_outline, size: 16),
+                label: const Text('Enable'),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                onPressed: (actionsLocked || count == 0)
+                    ? null
+                    : () => _runBatch(enable: false),
+                icon: const Icon(Icons.remove_circle_outline, size: 16),
+                label: const Text('Restore defaults'),
+              ),
+              const SizedBox(width: 8),
+              TextButton(
+                onPressed: _busy ? null : () => exitMultiSelect(ref),
+                child: const Text('Cancel'),
+              ),
+            ],
             if (_busy) ...[
               const SizedBox(width: 8),
               const SizedBox(

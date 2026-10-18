@@ -247,8 +247,9 @@ class _LeftPaneTabBar extends ConsumerWidget {
       ),
       child: TabBar(
         controller: controller,
-        isScrollable: false,
-        labelPadding: EdgeInsets.zero,
+        isScrollable: true,
+        tabAlignment: TabAlignment.start,
+        labelPadding: const EdgeInsets.symmetric(horizontal: 12),
         padding: EdgeInsets.zero,
         tabs: [
           _buildTab('Managed', managedCount),

@@ -1,61 +1,48 @@
+import 'dart:async';
+import '../services/bridge_gateway.dart';
+import 'nvapi_service_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/nvapi_state.dart';
 import '../native/bridge_ffi.dart';
 
 class NvapiNotifier extends StateNotifier<NvapiState> {
-  final BridgeFfi _bridge;
+  final BridgeGateway _gateway;
+  NvapiNotifier(this._gateway) : super(const NvapiUninitialized());
 
-  NvapiNotifier(this._bridge) : super(const NvapiUninitialized());
-
-  /// Initialize NVAPI and open a DRS session.
-  ///
-  /// The session is created + `LoadSettings` populated for the lifetime of
-  /// the process; downstream features (add program, scan, backup, remove)
-  /// all assume a session is already live.
   Future<void> initialize() async {
+    if (state is NvapiInitializing || state is NvapiReady) return;
     state = const NvapiInitializing();
     try {
-      final initResult = _bridge.initialize();
-      if (initResult == -1) {
-        state = const NvapiError('No NVIDIA GPU or driver found');
-        return;
-      }
-      if (initResult != 0) {
-        state = NvapiError('NVAPI init failed (code $initResult)');
-        return;
-      }
-
-      final sessionResult = _bridge.openSession();
-      if (sessionResult != 0) {
-        final msg = _bridge.getErrorMessage(sessionResult);
-        state = NvapiError(
-          'Failed to open DRS session: $msg (code $sessionResult)',
-        );
-        return;
-      }
-
-      state = const NvapiReady();
+      final result = await _gateway.runExclusive((bridge) {
+        final initialized = bridge.initialize();
+        if (initialized != 0) {
+          return NvapiError('NVAPI initialization failed: $initialized');
+        }
+        final opened = bridge.openSession();
+        if (opened != 0) {
+          return NvapiError(
+            'DRS session failed: ${bridge.getErrorMessage(opened)}',
+          );
+        }
+        return const NvapiReady();
+      });
+      if (mounted) state = result;
     } catch (e) {
-      state = NvapiError('Bridge error: $e');
+      if (mounted) state = NvapiError('Bridge error: $e');
     }
   }
 
-  void shutdown() {
-    try {
-      _bridge.destroySession();
-    } catch (_) {
-      // Non-fatal; the DLL will clean up on shutdown anyway.
-    }
-    _bridge.shutdown();
-    state = const NvapiUninitialized();
+  Future<void> shutdown() async {
+    await _gateway.runExclusive((bridge) {
+      bridge.destroySession();
+      bridge.shutdown();
+    });
+    if (mounted) state = const NvapiUninitialized();
   }
 
   @override
   void dispose() {
-    try {
-      _bridge.destroySession();
-    } catch (_) {}
-    _bridge.shutdown();
+    unawaited(shutdown());
     super.dispose();
   }
 }
@@ -63,5 +50,5 @@ class NvapiNotifier extends StateNotifier<NvapiState> {
 final bridgeFfiProvider = Provider<BridgeFfi>((ref) => BridgeFfi());
 
 final nvapiProvider = StateNotifierProvider<NvapiNotifier, NvapiState>(
-  (ref) => NvapiNotifier(ref.read(bridgeFfiProvider)),
+  (ref) => NvapiNotifier(ref.read(bridgeGatewayProvider)),
 );

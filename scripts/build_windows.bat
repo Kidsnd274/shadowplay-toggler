@@ -61,6 +61,6 @@ echo   Build complete!
 echo.
 echo   Output:
 echo     %OUTPUT_DIR%\%ZIP_NAME%
-echo     %OUTPUT_DIR%\shadowplay-toggler-%APP_VERSION%-setup.exe
+echo     %OUTPUT_DIR%\shadowplay-toggler-%APP_VERSION%-windows-setup.exe
 echo  ============================================
 echo.

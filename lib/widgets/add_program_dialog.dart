@@ -1,3 +1,4 @@
+import 'profile_scope_confirmation.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,7 +8,8 @@ import '../models/exclusion_rule.dart';
 import '../models/managed_rule.dart';
 import '../providers/add_program_provider.dart';
 import '../providers/managed_rules_provider.dart';
-import '../providers/profile_exclusion_state_provider.dart';
+import '../providers/reconciliation_provider.dart';
+import 'scan_controller.dart';
 import '../providers/selected_rule_provider.dart';
 import '../providers/selected_tab_provider.dart';
 import '../services/add_program_service.dart';
@@ -49,12 +51,7 @@ Future<AddProgramResult?> runAddProgramFlow(
 
   if (result != null && result.success && context.mounted) {
     await ref.read(managedRulesProvider.notifier).refresh();
-    // The Add Program flow always ends with the exclusion applied on
-    // the driver, so we can update the live-state map without another
-    // round trip.
-    ref
-        .read(profileExclusionStateProvider.notifier)
-        .setForExe(result.exePath, true);
+    if (context.mounted) await runScan(context, ref, silent: true);
     _autoSelectNewRule(ref, result);
   }
 
@@ -69,20 +66,21 @@ void _autoSelectNewRule(WidgetRef ref, AddProgramResult result) {
     orElse: () => _stub(result),
   );
   ref.read(selectedTabProvider.notifier).state = LeftPaneTab.managed;
-  ref.read(selectedRuleProvider.notifier).state =
-      ExclusionRule.fromManagedRule(added);
+  ref.read(selectedRuleProvider.notifier).state = ExclusionRule.fromManagedRule(
+    added,
+  );
 }
 
 ManagedRule _stub(AddProgramResult r) => ManagedRule(
-      exePath: r.exePath,
-      exeName: r.exeName,
-      profileName: r.profileName,
-      profileWasPredefined: false,
-      profileWasCreated: false,
-      intendedValue: 0x10000000,
-      createdAt: DateTime.now(),
-      updatedAt: DateTime.now(),
-    );
+  exePath: r.exePath,
+  exeName: r.exeName,
+  profileName: r.profileName,
+  profileWasPredefined: false,
+  profileWasCreated: false,
+  intendedValue: 0x10000000,
+  createdAt: DateTime.now(),
+  updatedAt: DateTime.now(),
+);
 
 enum _DialogStep { loading, confirm, applying, done, error }
 
@@ -143,10 +141,22 @@ class _AddProgramDialogState extends ConsumerState<_AddProgramDialog> {
     }
 
     if (!mounted) return;
+    if (ref.read(bridgeBusyProvider)) return;
+    final confirmed = await confirmProfileScope(
+      context,
+      ref,
+      paths: [widget.exePath],
+      title: 'Apply exclusion?',
+      message: 'Every application on the resolved NVIDIA profile is affected.',
+    );
+    if (!confirmed || !mounted || ref.read(bridgeBusyProvider)) return;
+    final mutationBusy = ref.read(isMutatingProvider.notifier);
+    mutationBusy.state = true;
     setState(() => _step = _DialogStep.applying);
     final service = ref.read(addProgramServiceProvider);
     try {
       final result = await service.commit(widget.exePath);
+      if (mounted) await runScan(context, ref, silent: true);
       if (!mounted) return;
       setState(() {
         _result = result;
@@ -159,6 +169,8 @@ class _AddProgramDialogState extends ConsumerState<_AddProgramDialog> {
         _step = _DialogStep.error;
         _error = 'Unexpected error: $e';
       });
+    } finally {
+      mutationBusy.state = false;
     }
   }
 
@@ -173,26 +185,26 @@ class _AddProgramDialogState extends ConsumerState<_AddProgramDialog> {
           child: switch (_step) {
             _DialogStep.loading => _Loading(exePath: widget.exePath),
             _DialogStep.confirm => _Confirm(
-                preview: _preview!,
-                onCancel: () => Navigator.of(context).pop(null),
-                onConfirm: _runCommit,
-              ),
+              preview: _preview!,
+              onCancel: () => Navigator.of(context).pop(null),
+              onConfirm: _runCommit,
+            ),
             _DialogStep.applying => const _Applying(),
             _DialogStep.done => _Done(
-                result: _result!,
-                onClose: () => Navigator.of(context).pop(_result),
-              ),
+              result: _result!,
+              onClose: () => Navigator.of(context).pop(_result),
+            ),
             _DialogStep.error => _Error(
-                message: _error ?? 'Unknown error',
-                onClose: () => Navigator.of(context).pop(
-                  _result ??
-                      AddProgramResult.error(
-                        exePath: widget.exePath,
-                        exeName: widget.exePath.split(RegExp(r'[\\/]')).last,
-                        message: _error ?? 'Unknown error',
-                      ),
-                ),
+              message: _error ?? 'Unknown error',
+              onClose: () => Navigator.of(context).pop(
+                _result ??
+                    AddProgramResult.error(
+                      exePath: widget.exePath,
+                      exeName: widget.exePath.split(RegExp(r'[\\/]')).last,
+                      message: _error ?? 'Unknown error',
+                    ),
               ),
+            ),
           },
         ),
       ),
@@ -213,12 +225,19 @@ class _Loading extends StatelessWidget {
       children: [
         Text('Checking NVIDIA profile…', style: theme.textTheme.titleMedium),
         const SizedBox(height: 12),
-        Text(exePath,
-            style: theme.textTheme.bodySmall, overflow: TextOverflow.ellipsis),
+        Text(
+          exePath,
+          style: theme.textTheme.bodySmall,
+          overflow: TextOverflow.ellipsis,
+        ),
         const SizedBox(height: 20),
         const Center(
-            child: SizedBox(
-                height: 24, width: 24, child: CircularProgressIndicator())),
+          child: SizedBox(
+            height: 24,
+            width: 24,
+            child: CircularProgressIndicator(),
+          ),
+        ),
       ],
     );
   }
@@ -241,28 +260,28 @@ class _Confirm extends StatelessWidget {
     final title = preview.alreadyInLocalDb
         ? 'Already in your Managed list'
         : preview.profileAlreadyExisted
-            ? 'This executable already has an NVIDIA profile'
-            : 'Create a new exclusion rule';
+        ? 'This executable already has an NVIDIA profile'
+        : 'Create a new exclusion rule';
 
     final body = preview.alreadyInLocalDb
         ? "A managed profile for '${preview.exeName}' already exists. Re-applying "
-            "will refresh the NVIDIA profile setting and update the local "
-            "record."
+              "will refresh the NVIDIA profile setting and update the local "
+              "record."
         : preview.profileAlreadyExisted
-            ? "'${preview.exeName}' is already attached to profile "
-                "'${preview.matchedProfileName}'"
-                "${preview.profileIsPredefined ? ' (NVIDIA-predefined).' : '.'} "
-                "The capture-exclusion setting will be applied to that "
-                "existing profile."
-            : "A new NVIDIA profile named '${preview.exeName}' will be "
-                "created, the executable attached to it, and the "
-                "capture-exclusion setting will be applied.";
+        ? "'${preview.exeName}' is already attached to profile "
+              "'${preview.matchedProfileName}'"
+              "${preview.profileIsPredefined ? ' (NVIDIA-predefined).' : '.'} "
+              "The capture-exclusion setting will be applied to that "
+              "existing profile."
+        : "A new NVIDIA profile named '${preview.exeName}' will be "
+              "created, the executable attached to it, and the "
+              "capture-exclusion setting will be applied.";
 
     final ctaLabel = preview.alreadyInLocalDb
         ? 'Reapply'
         : preview.profileAlreadyExisted
-            ? 'Apply Exclusion'
-            : 'Create Rule';
+        ? 'Apply Exclusion'
+        : 'Create Rule';
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -300,8 +319,12 @@ class _Applying extends StatelessWidget {
         Text('Applying exclusion…', style: theme.textTheme.titleMedium),
         const SizedBox(height: 20),
         const Center(
-            child: SizedBox(
-                height: 24, width: 24, child: CircularProgressIndicator())),
+          child: SizedBox(
+            height: 24,
+            width: 24,
+            child: CircularProgressIndicator(),
+          ),
+        ),
       ],
     );
   }
@@ -395,8 +418,7 @@ class _PathCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest
-            .withValues(alpha: 0.4),
+        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
         borderRadius: BorderRadius.circular(4),
       ),
       child: Text(
@@ -431,9 +453,7 @@ class _KeyValue extends StatelessWidget {
               ),
             ),
           ),
-          Expanded(
-            child: Text(value, style: theme.textTheme.bodyMedium),
-          ),
+          Expanded(child: Text(value, style: theme.textTheme.bodyMedium)),
         ],
       ),
     );

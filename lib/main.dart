@@ -65,7 +65,7 @@ Future<void> _bootstrap() async {
 
   _appLifecycleListener = AppLifecycleListener(
     onExitRequested: () async {
-      container.read(nvapiProvider.notifier).shutdown();
+      await container.read(nvapiProvider.notifier).shutdown();
       await container.read(databaseServiceProvider).close();
       return AppExitResponse.exit;
     },

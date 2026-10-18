@@ -1,3 +1,4 @@
+import '../models/attachment_identity.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../models/managed_rule.dart';
 import 'database_service.dart';
@@ -21,8 +22,8 @@ class ManagedRulesRepository {
   Future<ManagedRule?> getRuleByExePath(String exePath) async {
     final maps = await _dbService.db.query(
       'managed_rules',
-      where: 'exe_path = ?',
-      whereArgs: [exePath],
+      where: "LOWER(REPLACE(exe_path, '/', CHAR(92))) = ?",
+      whereArgs: [normalizeWindowsPath(exePath)],
       limit: 1,
     );
     if (maps.isEmpty) return null;
@@ -35,6 +36,30 @@ class ManagedRulesRepository {
       rule.toMap(),
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+  }
+
+  Future<void> saveRules(List<ManagedRule> rules) async {
+    await _dbService.db.transaction((txn) async {
+      for (final rule in rules) {
+        await txn.insert(
+          'managed_rules',
+          rule.toMap(),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+    });
+  }
+
+  Future<void> deleteRules(List<ManagedRule> rules) async {
+    await _dbService.db.transaction((txn) async {
+      for (final rule in rules) {
+        await txn.delete(
+          'managed_rules',
+          where: 'exe_path = ?',
+          whereArgs: [rule.exePath],
+        );
+      }
+    });
   }
 
   Future<void> updateRule(ManagedRule rule) async {

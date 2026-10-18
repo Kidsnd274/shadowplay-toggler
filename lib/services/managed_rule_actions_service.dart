@@ -1,5 +1,7 @@
 import '../constants/nvapi_status.dart';
 import '../models/managed_rule.dart';
+import '../models/rule_intent.dart';
+import 'scan_service.dart';
 import 'apply_exclusion_service.dart';
 import 'managed_rules_repository.dart';
 import 'nvapi_service.dart';
@@ -83,25 +85,17 @@ class ManagedRuleActionsService {
   }
 
   Future<ManagedRuleActionResult> _disable(ManagedRule rule) async {
-    final response = await _nvapi.clearExclusion(rule.exePath);
-    if (response == null || (response['success'] as bool? ?? false) == false) {
-      final raw = (response?['error'] as String?) ?? 'unknown NVAPI failure';
-      final code = (response?['nvapiStatus'] as num?)?.toInt();
-      return ManagedRuleActionResult.failure(
-        humanizeNvapiStatus(code, 'Failed to disable exclusion: $raw'),
-      );
-    }
-
-    // Whether the driver actually had a value to delete or it was already
-    // clean, we keep the local row so the user continues to "watch" this
-    // profile. The row just records intendedValue = 0 so re-enabling later
-    // is one click away.
-    final updated = rule.copyWith(
-      intendedValue: 0,
-      updatedAt: DateTime.now(),
+    final outcome = await _apply.apply(
+      rule.exePath,
+      preFetchedExisting: rule,
+      intentKind: RuleIntent.restoreDefault,
+      operationLabel: 'restore default',
     );
-    await _repo.insertRule(updated);
-    return ManagedRuleActionResult(success: true, updatedRule: updated);
+    return ManagedRuleActionResult(
+      success: outcome.success,
+      updatedRule: outcome.updatedRule,
+      errorMessage: outcome.errorMessage,
+    );
   }
 
   /// Remove the rule from the local database. The NVIDIA profile and any
@@ -131,6 +125,23 @@ class ManagedRuleActionsService {
     }
 
     try {
+      final all = await _repo.getAllRules();
+      final scan = await ScanService(
+        _nvapi,
+        _repo,
+      ).scanProfiles(managedSnapshot: all);
+      if (!scan.complete || scan.hasError) {
+        throw StateError('Cannot verify deletion scope.');
+      }
+      final liveName = scan.managedObservations[rule.exePath]?.profileName;
+      if (liveName == null || liveName != rule.profileName) {
+        throw StateError('Profile identity changed. Refresh before deleting.');
+      }
+      final affected = all
+          .where(
+            (r) => scan.managedObservations[r.exePath]?.profileName == liveName,
+          )
+          .toList();
       final response = await _nvapi.deleteProfile(rule.profileName);
       if (response == null ||
           (response['success'] as bool? ?? false) == false) {
@@ -141,10 +152,12 @@ class ManagedRuleActionsService {
         );
       }
 
-      if (rule.id != null) {
-        await _repo.deleteRule(rule.id!);
-      } else {
-        await _repo.deleteRuleByExePath(rule.exePath);
+      try {
+        await _repo.deleteRules(affected);
+      } catch (e) {
+        return ManagedRuleActionResult.failure(
+          'Driver profile deleted, but local cleanup failed: $e',
+        );
       }
       return const ManagedRuleActionResult(success: true, rowDeleted: true);
     } on NvapiBridgeException catch (e) {

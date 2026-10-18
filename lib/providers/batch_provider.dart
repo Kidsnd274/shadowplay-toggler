@@ -1,3 +1,4 @@
+import 'apply_exclusion_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../services/batch_service.dart';
@@ -10,5 +11,6 @@ final batchServiceProvider = Provider<BatchService>((ref) {
     ref.read(nvapiServiceProvider),
     ref.read(removeExclusionServiceProvider),
     ref.read(managedRulesRepositoryProvider),
+    ref.read(applyExclusionServiceProvider),
   );
 });

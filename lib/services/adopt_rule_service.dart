@@ -1,8 +1,9 @@
 import '../constants/app_constants.dart';
 import '../models/adopt_result.dart';
-import '../models/app_exception.dart';
 import '../models/exclusion_rule.dart';
 import '../models/managed_rule.dart';
+import '../models/rule_intent.dart';
+import 'scan_service.dart';
 import 'apply_exclusion_service.dart';
 import 'managed_rules_repository.dart';
 import 'nvapi_service.dart';
@@ -29,6 +30,14 @@ class AdoptRuleService {
   /// To "adopt + apply the exclusion in one step", call
   /// [adoptAndAddExclusion] instead.
   Future<AdoptResult> adoptRule(ExclusionRule detected) async {
+    try {
+      return await _adoptRule(detected);
+    } catch (e) {
+      return AdoptResult.failure('Could not verify adoption: $e');
+    }
+  }
+
+  Future<AdoptResult> _adoptRule(ExclusionRule detected) async {
     if (detected.exePath.isEmpty) {
       return AdoptResult.failure(
         'Profile-level rules without an attached executable cannot be '
@@ -42,25 +51,37 @@ class AdoptRuleService {
       return AdoptResult.alreadyManaged();
     }
 
-    // Best-effort: re-resolve the profile so we record the live name
-    // (in case the user renamed it externally). We do *not* read the
-    // setting value here — `intendedValue` is no longer used by the UI
-    // for live state; it's just a starting hint.
-    Map<String, dynamic>? findResponse;
-    try {
-      findResponse = await _nvapi.findApplication(detected.exePath);
-    } on NvapiException catch (e) {
-      return AdoptResult.failure('NVAPI error: ${e.message}');
+    final findResponse = await _nvapi.findApplication(detected.exePath);
+    if (findResponse?['found'] != true) {
+      return AdoptResult.failure(
+        'Attachment disappeared or could not be verified. Refresh the scan.',
+      );
     }
-
-    final liveProfileName =
-        (findResponse?['profileName'] as String?)?.trim().isNotEmpty == true
-            ? findResponse!['profileName'] as String
-            : detected.profileName;
-    final liveProfileIsPredefined =
-        (findResponse?['profileIsPredefined'] as bool?) ??
-            detected.isPredefined;
-
+    final probe = ManagedRule(
+      exePath: detected.exePath,
+      exeName: detected.exeName,
+      profileName: detected.profileName,
+      profileWasPredefined: detected.isPredefined,
+      profileWasCreated: false,
+      intendedValue: detected.currentValue,
+      createdAt: DateTime.now(),
+      updatedAt: DateTime.now(),
+    );
+    final scan = await ScanService(
+      _nvapi,
+      _repo,
+    ).scanProfiles(managedSnapshot: [probe]);
+    final live = scan.managedObservations[detected.exePath];
+    if (scan.hasError ||
+        !scan.complete ||
+        live == null ||
+        !live.readSucceeded) {
+      return AdoptResult.failure(
+        'Current attachment and setting could not be verified. Refresh the scan.',
+      );
+    }
+    final liveProfileName = live.profileName;
+    final liveProfileIsPredefined = live.profileIsPredefined;
     final now = DateTime.now();
     final rule = ManagedRule(
       exePath: detected.exePath,
@@ -68,8 +89,12 @@ class AdoptRuleService {
       profileName: liveProfileName,
       profileWasPredefined: liveProfileIsPredefined,
       profileWasCreated: false,
-      intendedValue: detected.currentValue,
-      previousValue: detected.currentValue,
+      intendedValue: live.currentValue,
+      previousValue: live.currentValue,
+      attachmentPath: live.appExePath,
+      intentKind: live.overrideCleared
+          ? RuleIntent.restoreDefault
+          : RuleIntent.explicit,
       createdAt: now,
       updatedAt: now,
     );
@@ -80,10 +105,7 @@ class AdoptRuleService {
       return AdoptResult.failure('Failed to persist managed rule: $e');
     }
 
-    return AdoptResult(
-      success: true,
-      adoptedValue: detected.currentValue,
-    );
+    return AdoptResult(success: true, adoptedValue: live.currentValue);
   }
 
   /// Two-in-one: adopt the profile *and* set the capture-exclusion on
@@ -99,7 +121,7 @@ class AdoptRuleService {
   /// first half worked.
   Future<AdoptResult> adoptAndAddExclusion(ExclusionRule detected) async {
     final adopt = await adoptRule(detected);
-    if (!adopt.success || adopt.alreadyManaged) return adopt;
+    if (!adopt.success) return adopt;
 
     final outcome = await _apply.apply(
       detected.exePath,
@@ -144,5 +166,4 @@ class AdoptRuleService {
       errors: errors,
     );
   }
-
 }

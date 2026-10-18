@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../providers/database_provider.dart';
+import '../providers/reconciliation_provider.dart';
 import '../providers/detected_rules_provider.dart';
 import '../providers/managed_rules_provider.dart';
 import '../providers/nvidia_defaults_provider.dart';
@@ -18,14 +19,26 @@ const _kLastScanAtKey = 'last_scan_at';
 /// described in `plans/23-scan-profiles-feature.md`.
 ///
 /// Call this from the toolbar "Scan Profiles" button.
-Future<void> runScan(BuildContext context, WidgetRef ref) async {
+Future<void> runScan(
+  BuildContext context,
+  WidgetRef ref, {
+  bool silent = false,
+}) async {
   if (ref.read(isScanningProvider)) return;
   ref.read(isScanningProvider.notifier).state = true;
 
-  final service = ref.read(scanServiceProvider);
+  final service = ref.read(reconciliationServiceProvider);
 
   try {
-    final result = await service.scanProfiles();
+    final reconciliation = await service.reconcile();
+    final result = reconciliation.scan;
+    if (result == null) {
+      NotificationService.showError(
+        reconciliation.fatalError ?? 'Scan failed.',
+      );
+      return;
+    }
+    ref.read(lastReconciliationProvider.notifier).state = reconciliation;
     if (result.hasError) {
       if (!context.mounted) return;
       NotificationService.showError(
@@ -51,12 +64,19 @@ Future<void> runScan(BuildContext context, WidgetRef ref) async {
 
     final now = DateTime.now();
     ref.read(lastScanAtProvider.notifier).state = now;
-    unawaited(ref
-        .read(appStateRepositoryProvider)
-        .setValue(_kLastScanAtKey, now.toIso8601String()));
+    try {
+      await ref
+          .read(appStateRepositoryProvider)
+          .setValue(_kLastScanAtKey, now.toIso8601String());
+    } catch (e) {
+      NotificationService.showWarning(
+        'Scan completed, but saving its timestamp failed: $e',
+      );
+    }
 
-    if (!context.mounted) return;
-    final message = 'Scan complete: ${result.detectedRules.length} external, '
+    if (!context.mounted || silent) return;
+    final message =
+        'Scan complete: ${result.detectedRules.length} external, '
         '${result.nvidiaDefaults.length} defaults '
         '(${result.scanDuration.inMilliseconds} ms).';
     // Surface non-fatal native warnings (plan F-19). These come from

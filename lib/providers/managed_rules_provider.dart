@@ -17,22 +17,23 @@ class ManagedRulesNotifier extends AsyncNotifier<List<ManagedRule>> {
   }
 
   Future<void> refresh() async {
-    state = const AsyncValue.loading();
+    // Preserve rows during refresh so an active batch toolbar/editor stays mounted.
     state = await AsyncValue.guard(_repo.getAllRules);
   }
 }
 
 final managedRulesProvider =
     AsyncNotifierProvider<ManagedRulesNotifier, List<ManagedRule>>(
-  ManagedRulesNotifier.new,
-);
+      ManagedRulesNotifier.new,
+    );
 
 /// Managed rules filtered by the current search query.
 ///
 /// Matches (case-insensitive substring) against exe name, exe path,
 /// and profile name.
-final filteredManagedRulesProvider =
-    Provider<AsyncValue<List<ManagedRule>>>((ref) {
+final filteredManagedRulesProvider = Provider<AsyncValue<List<ManagedRule>>>((
+  ref,
+) {
   final rulesAsync = ref.watch(managedRulesProvider);
   final query = ref.watch(searchProvider).trim().toLowerCase();
   if (query.isEmpty) return rulesAsync;

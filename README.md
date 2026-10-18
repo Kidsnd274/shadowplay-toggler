@@ -44,11 +44,11 @@ everything you've changed so you never lose your setup.
   into the app with one click.
 - **NVIDIA defaults view** — browse the predefined NVIDIA profiles that
   already carry the capture-exclusion flag, for reference.
-- **Safe rollback** — removing a rule restores the driver default instead
-  of guessing an "off" value, so you can't accidentally break anything.
+- **Restore default** — clears your override while retaining the managed
+  entry. NVIDIA's effective default can still exclude capture.
 - **Startup reconciliation** — every time you launch, the app checks the
   driver against your saved rules and tells you if anything drifted or got
-  wiped by a driver reinstall.
+  is missing. Actual driver-version changes are reported separately.
 - **Backup & restore** — export your entire DRS configuration to a file
   and import it back later (uses NVIDIA's own save/load APIs).
 - **Batch actions** — enable or disable multiple rules at once.
@@ -79,14 +79,17 @@ Grab the latest release from the
 3. **Adopt existing rules:** if you've used Profile Inspector before,
    switch to the *Detected Existing Rules* tab and click *Adopt* on
    anything you want the app to manage going forward.
-4. **Remove an exclusion:** select the row and click *Remove*. The
-   underlying DRS setting is cleared so the driver falls back to its
-   default — it's a clean uninstall of the rule, not an "off" toggle.
-5. **Back up your rules:** use *Backup → Export* before driver updates,
-   and *Backup → Import* afterwards if NVIDIA wipes your DRS.
+4. **Restore default:** toggle off or choose *Restore defaults*. The app
+   keeps watching the entry. NVIDIA's default may still exclude capture.
+   Use *Unadopt* to stop watching without changing the driver.
+5. **Enable all:** the Managed toolbar explicitly includes all managed entries,
+   even when search hides some. Review the affected profiles in the confirmation.
+6. **Back up:** use the full DRS backup for driver configuration, or export the
+   managed list as JSON to preserve intent and attachment identity.
 
-If a driver update does reset things, ShadowPlay Toggler will notice on
-next launch and offer to re-apply your managed rules in one click.
+After a driver change or refresh, **Repair saved intent** applies only verified
+mismatches. Disabled/default intent and custom DWORDs are preserved; legacy
+intent requires review. A driver-version change alone never triggers repair.
 
 ## How it compares
 
@@ -230,7 +233,7 @@ The full design is in [`design.md`](design.md).
 - **Settings:** `bridge_get_setting`, `bridge_set_dword_setting`,
   `bridge_delete_setting`, `bridge_restore_setting_default`,
   `bridge_create_profile`, `bridge_add_application`,
-  `bridge_apply_exclusion`, `bridge_clear_exclusion`,
+  `bridge_apply_exclusion`, `bridge_apply_dword`, `bridge_clear_exclusion`,
   `bridge_delete_profile`
 - **Scan:** `bridge_scan_exclusion_rules` (single-crossing full DRS walk)
 - **Backup:** `bridge_export_settings`, `bridge_import_settings`,
@@ -258,61 +261,54 @@ pointers into static buffers and **must not** be freed.
 | Notifications / errors   | `lib/services/notification_service.dart` + `lib/widgets/error_*` / `app_snackbar.dart`    |
 
 
-## What "reconciliation" means
+## Reconciliation and saved intent
 
-**Reconciliation** is the startup pass that compares two pictures of the
-world and reclassifies every managed rule accordingly:
+Every launch performs one fresh, serialized DRS scan for all three tabs. The
+scan inventories applications even when their profile has no exclusion setting.
+A missing setting means default behavior; a missing attachment is reported only
+from a complete inventory. Failed reads remain unknown.
 
-1. **Local DB** — what *we* think is excluded (rows in the `managed_rules`
-   table, each with an exe path and intended setting value).
-2. **Driver state** — what NVAPI currently reports for the capture-exclusion
-   setting (`0x809D5F60`) across every profile, fetched in a single DRS
-   walk via `bridge_scan_exclusion_rules`.
+Driver version and branch come from `NvAPI_SYS_GetDriverAndBranchVersion`.
+A version change is informational. Adoption, unadoption, ordinary writes, and
+unrelated profile changes never imply a driver reinstall. The old settings hash
+is no longer an alert trigger. Incomplete scans do not advance the verified
+baseline, and unresolved rule issues are recomputed at each refresh and launch.
 
-The orchestrator is
-[`ReconciliationService`](lib/services/reconciliation_service.dart). It
-delegates the heavy DRS walk to `ScanService` (which runs on a background
-isolate) and then layers two extra responsibilities on top:
+Saved intent distinguishes an explicit DWORD from restoring the NVIDIA default.
+Restoring default can leave capture excluded if NVIDIA's predefined value does
+so. The details view shows the observed raw value and source. Migration to SQLite
+schema 2 preserves old DWORDs and marks their intent as legacy for review; it
+never writes migration guesses to NVIDIA.
 
-### 1. DRS-reset detection
+The Managed toolbar offers **Enable exclusions for all**, **Select**, and, when
+there are verified mismatches, **Repair saved intent**. Enable-all includes entries
+hidden by search. Select-visible selects only the current matches. Confirmation
+lists requested entries and all attached applications affected by profile-wide
+changes. Controls wrap at narrow widths; failed entries remain selected for retry.
 
-We persist a deterministic FNV-1a hash of the scan result
-(`drs_profile_hash`) in the `app_state` table. If the hash on this run
-differs *and* there was a previous hash, we treat it as a likely **driver
-reinstall / repair / DRS reset**: every managed rule is flagged
-`needsReapply` and the user is invited to push their rules back onto the
-driver.
+Enable, restore-default, and advanced DWORD writes share one mutation service.
+It verifies before and after writes, groups shared-profile batch work, saves all
+affected local rows transactionally, and publishes observed state independently
+of selection. A missing attachment remains managed when clearing its override.
+Only Unadopt (or explicit deletion of the entire NVIDIA profile) removes management.
+Profile deletion also removes all corresponding managed entries after driver success.
 
-### 2. Per-rule sync status
+Schema 2 JSON exports include intent and attachment identity. Imports preserve
+existing managed entries and reject conflicting intent on shared profiles.
+Driver-known bare executable names do not need a local file. Older exports are
+accepted for review without automatic driver writes. The preview explains these
+choices before import.
 
-When no DRS reset is detected, every managed rule is bucketed into one of:
+Notifications occupy measured layout space above the panes, with dismiss and
+error-detail/retry actions. Success and restart advice share one message.
 
+Each driver mutation holds one bridge lock across reload, modification, save,
+and recovery reload. Failed recovery discards the session and reports an uncertain
+outcome. Local persistence failures are reported separately; retrying the action
+can record already-verified driver state without another write.
 
-| Status         | Meaning                                                                                                              |
-| -------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `inSync`       | Profile exists, app is attached, setting value matches our intended value. The happy path.                           |
-| `drifted`      | Profile + app still attached, but the setting value was edited (likely by another tool such as Profile Inspector).   |
-| `orphaned`     | Profile is gone or the app is no longer attached. The local row is preserved so the user can decide what to do next. |
-| `needsReapply` | A DRS reset was detected; the driver no longer carries our setting.                                                  |
-
-
-Statuses are returned as a `Map<exePath, ManagedRuleSyncStatus>` inside a
-[`ReconciliationResult`](lib/models/reconciliation_result.dart). The UI
-joins this against `managedRulesProvider` to render per-row status dots
-and, when `hasAnyIssue` is true, surfaces the
-[`ReconciliationBanner`](lib/widgets/reconciliation_banner.dart).
-
-### Why we need it
-
-- The driver DB is the source of truth for *what is happening right now*,
-  but the user's *intent* lives in our local DB.
-- DRS profiles can be edited by other tools, wiped by driver reinstalls,
-  or repaired by NVIDIA. We must notice and explain these cases instead
-  of silently re-writing the user's settings.
-- We deliberately do **not** embed ownership markers in profile names or
-  settings, because NVAPI does not give us a safe metadata field. Instead,
-  reconciliation + the user-driven *adopt* flow recovers state when the
-  local DB is lost.
+See [plan 32](plans/32-bug-fixes-and-driver-reconciliation.md) for validation and
+remaining real-driver integration checks.
 
 ## Building from source
 

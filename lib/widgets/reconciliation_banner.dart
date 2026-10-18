@@ -5,16 +5,7 @@ import '../models/reconciliation_result.dart';
 import '../providers/reconciliation_provider.dart';
 import '../providers/selected_tab_provider.dart';
 
-/// Passive notice that appears when the most recent reconciliation
-/// detected an NVIDIA driver change (the DRS profile hash differed from
-/// the one stored at the previous launch).
-///
-/// We deliberately do *not* show this banner for ordinary drift /
-/// orphan / "out of sync" cases. The status dot in the Managed list
-/// already communicates per-profile state, and the actions on
-/// individual profiles cover the recovery path. A banner is only
-/// warranted when the user needs a heads-up that something *outside*
-/// the app changed underfoot.
+/// Reports actual driver-version changes separately from verified rule issues.
 class ReconciliationBanner extends ConsumerStatefulWidget {
   const ReconciliationBanner({super.key});
 
@@ -42,7 +33,7 @@ class _ReconciliationBannerState extends ConsumerState<ReconciliationBanner> {
       _dismissed = false;
     }
 
-    if (result == null || !result.drsResetDetected || _dismissed) {
+    if (result == null || !result.needsAttention || _dismissed) {
       return const SizedBox.shrink();
     }
 
@@ -57,9 +48,10 @@ class _ReconciliationBannerState extends ConsumerState<ReconciliationBanner> {
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              'NVIDIA driver change detected. Open the Managed Profiles '
-              'tab to review the current state of each watched profile '
-              'and re-enable the exclusions you want.',
+              '${result.driverVersionChanged ? 'NVIDIA driver changed: ${result.previousDriverVersion} to ${result.currentDriverVersion}. ' : ''}'
+              '${result.rulesNeedingReapply} verified rule mismatches. '
+              '${result.rulesOrphaned} missing attachments. '
+              '${result.warnings.join(' ')}',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.error,
               ),
@@ -69,10 +61,7 @@ class _ReconciliationBannerState extends ConsumerState<ReconciliationBanner> {
             onPressed: _goToManaged,
             child: const Text('Open Managed Profiles'),
           ),
-          TextButton(
-            onPressed: _dismiss,
-            child: const Text('Dismiss'),
-          ),
+          TextButton(onPressed: _dismiss, child: const Text('Dismiss')),
         ],
       ),
     );

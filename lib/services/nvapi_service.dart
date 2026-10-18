@@ -86,10 +86,7 @@ class NvapiService {
   void _checkStatus(BridgeFfi bridge, int result, String operation) {
     if (result != 0) {
       final msg = bridge.getErrorMessage(result);
-      throw NvapiNativeException(
-        '$operation failed: $msg',
-        statusCode: result,
-      );
+      throw NvapiNativeException('$operation failed: $msg', statusCode: result);
     }
   }
 
@@ -122,11 +119,7 @@ class NvapiService {
   ///
   /// Returns `null` only when [json] itself is null (an absent
   /// response, which several bridge endpoints legitimately return).
-  T? _parseJson<T>(
-    String? json,
-    String operation,
-    T Function(dynamic) parser,
-  ) {
+  T? _parseJson<T>(String? json, String operation, T Function(dynamic) parser) {
     if (json == null) return null;
     return _parseJsonNonNull<T>(json, operation, parser);
   }
@@ -167,56 +160,55 @@ class NvapiService {
   // ── Session helpers ─────────────────────────────────────────────
 
   Future<void> openSession() => _gateway.runExclusive((bridge) {
-        _requireInitialized(bridge, 'Open session');
-        _checkStatus(bridge, bridge.openSession(), 'Open session');
-      });
+    _requireInitialized(bridge, 'Open session');
+    _checkStatus(bridge, bridge.openSession(), 'Open session');
+  });
 
   Future<void> createSession() => _gateway.runExclusive((bridge) {
-        _requireInitialized(bridge, 'Create session');
-        _checkStatus(bridge, bridge.createSession(), 'Create session');
-      });
+    _requireInitialized(bridge, 'Create session');
+    _checkStatus(bridge, bridge.createSession(), 'Create session');
+  });
 
   Future<void> loadSettings() => _gateway.runExclusive((bridge) {
-        _requireInitialized(bridge, 'Load settings');
-        _checkStatus(bridge, bridge.loadSettings(), 'Load settings');
-      });
+    _requireInitialized(bridge, 'Load settings');
+    _checkStatus(bridge, bridge.loadSettings(), 'Load settings');
+  });
 
   Future<void> saveSettings() => _gateway.runExclusive((bridge) {
-        _requireInitialized(bridge, 'Save settings');
-        _checkStatus(bridge, bridge.saveSettings(), 'Save settings');
-      });
+    _requireInitialized(bridge, 'Save settings');
+    _checkStatus(bridge, bridge.saveSettings(), 'Save settings');
+  });
 
   Future<void> destroySession() => _gateway.runExclusive((bridge) {
-        _requireInitialized(bridge, 'Destroy session');
-        _checkStatus(bridge, bridge.destroySession(), 'Destroy session');
-      });
+    _requireInitialized(bridge, 'Destroy session');
+    _checkStatus(bridge, bridge.destroySession(), 'Destroy session');
+  });
 
   // ── Profiles ────────────────────────────────────────────────────
 
   Future<int> getProfileCount() => _gateway.runExclusive((bridge) {
-        _requireInitialized(bridge, 'Get profile count');
-        final count = bridge.getProfileCount();
-        if (count < 0) {
-          throw const NvapiNativeException('Failed to get profile count');
-        }
-        return count;
-      });
+    _requireInitialized(bridge, 'Get profile count');
+    final count = bridge.getProfileCount();
+    if (count < 0) {
+      throw const NvapiNativeException('Failed to get profile count');
+    }
+    return count;
+  });
 
-  Future<List<ProfileInfo>> getAllProfiles() =>
-      _gateway.runExclusive((bridge) {
-        _requireInitialized(bridge, 'Get all profiles');
-        final json = bridge.getAllProfilesJson();
-        if (json == null) {
-          throw const NvapiNativeException('Failed to get profiles JSON');
-        }
-        return _parseJsonNonNull<List<ProfileInfo>>(
-          json,
-          'Get all profiles',
-          (d) => (d as List<dynamic>)
-              .map((e) => ProfileInfo.fromJson(e as Map<String, dynamic>))
-              .toList(),
-        );
-      });
+  Future<List<ProfileInfo>> getAllProfiles() => _gateway.runExclusive((bridge) {
+    _requireInitialized(bridge, 'Get all profiles');
+    final json = bridge.getAllProfilesJson();
+    if (json == null) {
+      throw const NvapiNativeException('Failed to get profiles JSON');
+    }
+    return _parseJsonNonNull<List<ProfileInfo>>(
+      json,
+      'Get all profiles',
+      (d) => (d as List<dynamic>)
+          .map((e) => ProfileInfo.fromJson(e as Map<String, dynamic>))
+          .toList(),
+    );
+  });
 
   // ── Applications ────────────────────────────────────────────────
 
@@ -237,6 +229,11 @@ class NvapiService {
   Future<Map<String, dynamic>?> findApplication(String exePath) =>
       _gateway.runExclusive((bridge) {
         _requireInitialized(bridge, 'Find application');
+        _checkStatus(
+          bridge,
+          bridge.loadSettings(),
+          'Refresh attachment lookup',
+        );
         return _parseJson(
           bridge.findApplication(exePath),
           'Find application',
@@ -283,11 +280,7 @@ class NvapiService {
   /// Non-throwing variant of [setDwordSetting]. Returns the native status
   /// code (0 on success). Use when the caller wants to branch on specific
   /// NVAPI error codes without an exception in the common path.
-  Future<int> setDwordSettingRaw(
-    int profileIndex,
-    int settingId,
-    int value,
-  ) =>
+  Future<int> setDwordSettingRaw(int profileIndex, int settingId, int value) =>
       _gateway.runExclusive((bridge) {
         _requireInitialized(bridge, 'Set DWORD setting');
         return bridge.setDwordSetting(profileIndex, settingId, value);
@@ -331,10 +324,9 @@ class NvapiService {
       });
 
   Future<void> createProfile(String name) => _gateway.runExclusive((bridge) {
-        _requireInitialized(bridge, 'Create profile');
-        _checkStatus(
-            bridge, bridge.createProfile(name), 'Create profile "$name"');
-      });
+    _requireInitialized(bridge, 'Create profile');
+    _checkStatus(bridge, bridge.createProfile(name), 'Create profile "$name"');
+  });
 
   Future<void> addApplication(int profileIndex, String exePath) =>
       _gateway.runExclusive((bridge) {
@@ -346,40 +338,55 @@ class NvapiService {
         );
       });
 
-  Future<Map<String, dynamic>?> applyExclusion(String exePath) =>
-      _gateway.runExclusive((bridge) {
-        _requireInitialized(bridge, 'Apply exclusion');
-        return _parseJson(
-          bridge.applyExclusion(exePath),
-          'Apply exclusion',
-          (d) => d as Map<String, dynamic>,
+  // Hold one lock for load/modify/save/reload; discard failed staged work.
+  Future<Map<String, dynamic>?> _mutate(
+    String operation,
+    String? Function(BridgeFfi) write,
+  ) => _gateway.runExclusive((bridge) {
+    _requireInitialized(bridge, operation);
+    _checkStatus(bridge, bridge.loadSettings(), 'Refresh before $operation');
+    try {
+      final response = _parseJson(
+        write(bridge),
+        operation,
+        (d) => d as Map<String, dynamic>,
+      );
+      if (response?['success'] != true) {
+        return {
+          ...?response,
+          'success': false,
+          'error':
+              '${response?['error'] ?? operation}; driver outcome uncertain. Refresh before retrying.',
+        };
+      }
+      return response;
+    } finally {
+      final status = bridge.loadSettings();
+      if (status != 0) {
+        bridge.destroySession();
+        throw NvapiNativeException(
+          '$operation outcome uncertain; session discarded after reload failure.',
+          statusCode: status,
         );
-      });
+      }
+    }
+  });
+
+  Future<Map<String, dynamic>?> applyExclusion(String exePath) =>
+      _mutate('Apply exclusion', (b) => b.applyExclusion(exePath));
+
+  Future<Map<String, dynamic>?> applyDword(String exePath, int value) {
+    if (value < 0 || value > 0xffffffff) {
+      throw ArgumentError('Expected a DWORD');
+    }
+    return _mutate('Apply DWORD', (b) => b.applyDword(exePath, value));
+  }
 
   Future<Map<String, dynamic>?> clearExclusion(String exePath) =>
-      _gateway.runExclusive((bridge) {
-        _requireInitialized(bridge, 'Clear exclusion');
-        return _parseJson(
-          bridge.clearExclusion(exePath),
-          'Clear exclusion',
-          (d) => d as Map<String, dynamic>,
-        );
-      });
+      _mutate('Restore default', (b) => b.clearExclusion(exePath));
 
-  /// Delete the whole DRS profile identified by [profileName]. Refuses to
-  /// operate on NVIDIA-predefined profiles (native layer enforces this).
-  /// Returns the raw response JSON as a map; see `bridge_delete_profile`.
   Future<Map<String, dynamic>?> deleteProfile(String profileName) =>
-      _gateway.runExclusive((bridge) {
-        _requireInitialized(bridge, 'Delete profile');
-        return _parseJson(
-          bridge.deleteProfile(profileName),
-          'Delete profile',
-          (d) => d as Map<String, dynamic>,
-        );
-      });
-
-  // ── Scan ────────────────────────────────────────────────────────
+      _mutate('Delete profile', (b) => b.deleteProfile(profileName));
 
   /// Runs the native scan on a worker isolate and returns the raw JSON
   /// document. The bridge lock is held for the entire isolate run so no
@@ -400,24 +407,24 @@ class NvapiService {
 
   // ── Backup / Restore ───────────────────────────────────────────
 
-  Future<void> exportSettings(String filePath) =>
-      _gateway.runExclusive((bridge) {
-        _requireInitialized(bridge, 'Export settings');
-        _checkStatus(
-            bridge, bridge.exportSettings(filePath), 'Export settings');
-      });
+  Future<void> exportSettings(String filePath) => _gateway.runExclusive((
+    bridge,
+  ) {
+    _requireInitialized(bridge, 'Export settings');
+    _checkStatus(bridge, bridge.exportSettings(filePath), 'Export settings');
+  });
 
-  Future<void> importSettings(String filePath) =>
-      _gateway.runExclusive((bridge) {
-        _requireInitialized(bridge, 'Import settings');
-        _checkStatus(
-            bridge, bridge.importSettings(filePath), 'Import settings');
-      });
+  Future<void> importSettings(String filePath) => _gateway.runExclusive((
+    bridge,
+  ) {
+    _requireInitialized(bridge, 'Import settings');
+    _checkStatus(bridge, bridge.importSettings(filePath), 'Import settings');
+  });
 
   /// Returns the DLL's opinion of the default backup path. This doesn't
   /// touch NVAPI (only Win32 path helpers) but we keep it under the lock
   /// too because the DLL writes into its `g_backup_path_buffer` static.
   Future<String> getDefaultBackupPath() => _gateway.runExclusive((bridge) {
-        return bridge.getDefaultBackupPath();
-      });
+    return bridge.getDefaultBackupPath();
+  });
 }

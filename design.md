@@ -1,3 +1,17 @@
+# Implementation update - 16 September 2026
+
+Plan 32 supersedes conflicting behavioral proposals in the historical design below.
+The current implementation verifies driver version/branch separately from per-rule
+drift; it never infers a reinstall from a hash. Inventory includes attachments with
+absent settings and explicit read outcomes. Restore-default intent is distinct from
+an explicit DWORD; legacy intent requires review. All mutation flows share verified
+profile-wide persistence and live-state publication. Import preserves intent and
+keeps existing entries. Startup uses one scan for all tabs, and notifications reserve
+layout space. See README and the validation section of plan 32 for current behavior
+and integration limits.
+
+---
+
 Yes — this is viable. The stable part is **NVIDIA’s DRS profile system through NVAPI**: NVIDIA officially documents sessions, profiles, applications, settings, enumeration, save/restore, and profile hierarchy. The unstable part is **your exact target flag**: NVIDIA’s own guide says not all driver settings are publicly exposed, and the public description I found for 0x809D5F60 is community-based rather than officially documented; the clearest public report says 0x10000000 disables NVIDIA Overlay / ShadowPlay / Instant Replay for that program.
 
 My strongest recommendations:

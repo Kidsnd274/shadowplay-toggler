@@ -55,7 +55,9 @@ class ConfirmationDialog extends StatelessWidget {
     final theme = Theme.of(context);
     return AlertDialog(
       title: Text(title),
-      content: Text(message, style: theme.textTheme.bodyMedium),
+      content: SingleChildScrollView(
+        child: Text(message, style: theme.textTheme.bodyMedium),
+      ),
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(false),

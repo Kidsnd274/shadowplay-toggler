@@ -1,3 +1,5 @@
+import 'profile_scope_confirmation.dart';
+import 'scan_controller.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -6,7 +8,6 @@ import '../providers/adopt_rule_provider.dart';
 import '../providers/destructive_mutation.dart';
 import '../providers/detected_rules_provider.dart';
 import '../providers/managed_rules_provider.dart';
-import '../providers/profile_exclusion_state_provider.dart';
 import '../providers/reconciliation_provider.dart';
 import '../providers/selected_rule_provider.dart';
 import '../services/notification_service.dart';
@@ -76,6 +77,7 @@ Future<bool> adoptRuleInteractive(
     NotificationService.showSuccess('Adopted ${rule.exeName}.');
   }
 
+  if (context.mounted) await runScan(context, ref, silent: true);
   await _afterAdoptHousekeeping(ref, rule);
   return true;
 }
@@ -90,20 +92,26 @@ Future<bool> addExclusionInteractive(
 ) async {
   if (!_assertBridgeFree(context, ref)) return false;
 
-  final confirmed = await ConfirmationDialog.show(
+  final confirmed = await confirmProfileScope(
     context,
+    ref,
+    paths: [rule.exePath],
     title: 'Add exclusion for ${rule.exeName}?',
     message:
         'Adopt this profile into the Managed list and turn the '
         'capture-exclusion on. NVIDIA capture / Instant Replay will skip '
         'this executable. You can toggle it off later without losing the '
         'profile from your Managed list.',
-    confirmLabel: 'Add Exclusion',
   );
   if (!confirmed) return false;
 
   final service = ref.read(adoptRuleServiceProvider);
+  final mutationBusy = ref.read(isMutatingProvider.notifier);
+  mutationBusy.state = true;
   final result = await service.adoptAndAddExclusion(rule);
+  mutationBusy.state = false;
+  if (!context.mounted) return false;
+  await runScan(context, ref, silent: true);
 
   if (!result.success) {
     NotificationService.showError(
@@ -121,18 +129,15 @@ Future<bool> addExclusionInteractive(
     NotificationService.showRestartTargetHint(rule.exeName);
   }
 
-  await _afterAdoptHousekeeping(ref, rule, exclusionEnabled: true);
+  if (context.mounted) await runScan(context, ref, silent: true);
+  await _afterAdoptHousekeeping(ref, rule);
   return true;
 }
 
 /// Shared housekeeping after a successful adopt/add-exclusion: refresh
 /// providers, update the live state map, and remove the rule from the
 /// Detected list.
-Future<void> _afterAdoptHousekeeping(
-  WidgetRef ref,
-  ExclusionRule rule, {
-  bool? exclusionEnabled,
-}) async {
+Future<void> _afterAdoptHousekeeping(WidgetRef ref, ExclusionRule rule) async {
   final detected = ref.read(detectedRulesProvider);
   final remaining = detected.rules
       .where((r) => r.exePath != rule.exePath)
@@ -144,12 +149,6 @@ Future<void> _afterAdoptHousekeeping(
   // Update the single source of truth for exclusion state. If we just
   // applied the exclusion, we already know the value; otherwise do a
   // best-effort live query so the dot reflects reality immediately.
-  final stateNotifier = ref.read(profileExclusionStateProvider.notifier);
-  if (exclusionEnabled != null) {
-    stateNotifier.setForExe(rule.exePath, exclusionEnabled);
-  } else {
-    await stateNotifier.refreshExe(rule.exePath);
-  }
 
   // Re-select the rule in its new "managed" form so the detail pane
   // updates to show the editable controls.
@@ -384,9 +383,11 @@ class _AdoptAllButtonState extends ConsumerState<AdoptAllButton> {
           'Managed list. NVIDIA driver values are not changed.',
       confirmLabel: 'Adopt All',
     );
-    if (!confirmed) return;
+    if (!confirmed || !mounted || ref.read(bridgeBusyProvider)) return;
 
     setState(() => _busy = true);
+    final mutationBusy = ref.read(isMutatingProvider.notifier);
+    mutationBusy.state = true;
     try {
       final service = ref.read(adoptRuleServiceProvider);
       final result = await service.adoptAll(rules);
@@ -401,14 +402,19 @@ class _AdoptAllButtonState extends ConsumerState<AdoptAllButton> {
       // Adopt keeps NVIDIA defaults and the live-exclusion map intact
       // (both remain valid — managed rows just got *added*, not
       // removed).
-      await afterDestructiveMutation(ref);
+      await afterDestructiveMutation(ref, clearDetected: false);
+      if (!mounted) return;
+      // Reclassify against persisted rows so failures remain available to
+      // retry and newly adopted entries receive verified live state.
+      await runScan(context, ref, silent: true);
+      if (!mounted) return;
 
       if (result.failed == 0) {
         NotificationService.showSuccess(
           result.adopted == 0
               ? 'All ${result.total} profiles were already managed.'
               : 'Adopted ${result.adopted} profile'
-                  '${result.adopted == 1 ? '' : 's'}.',
+                    '${result.adopted == 1 ? '' : 's'}.',
         );
       } else {
         NotificationService.showError(
@@ -418,6 +424,7 @@ class _AdoptAllButtonState extends ConsumerState<AdoptAllButton> {
         );
       }
     } finally {
+      mutationBusy.state = false;
       if (mounted) setState(() => _busy = false);
     }
   }

@@ -12,21 +12,24 @@ typedef _FreeJsonC = Void Function(Pointer<Utf8> json);
 typedef _GetProfileCountC = Int32 Function(Pointer<Int32> outCount);
 typedef _PtrProfileIndexC = Pointer<Utf8> Function(Int32 profileIndex);
 typedef _PtrStrC = Pointer<Utf8> Function(Pointer<Utf8> name);
-typedef _GetSettingC = Pointer<Utf8> Function(
-    Int32 profileIndex, Uint32 settingId);
-typedef _SetDwordC = Int32 Function(
-    Int32 profileIndex, Uint32 settingId, Uint32 value);
+typedef _GetSettingC =
+    Pointer<Utf8> Function(Int32 profileIndex, Uint32 settingId);
+typedef _SetDwordC =
+    Int32 Function(Int32 profileIndex, Uint32 settingId, Uint32 value);
 typedef _SettingOpC = Int32 Function(Int32 profileIndex, Uint32 settingId);
 typedef _StrReturnsIntC = Int32 Function(Pointer<Utf8> str);
 typedef _AddAppC = Int32 Function(Int32 profileIndex, Pointer<Utf8> appName);
+typedef _ApplyDwordC = Pointer<Utf8> Function(Pointer<Utf8>, Uint32);
+typedef _ApplyDwordDart = Pointer<Utf8> Function(Pointer<Utf8>, int);
+
 typedef _ScanRulesC = Pointer<Utf8> Function(Uint32 settingId);
 
 /// Plan F-51: matches the C `BridgeLogCallback` typedef in `bridge.h`.
 /// `NativeCallable.listener` produces a function pointer with this
 /// shape and hands it to `bridge_set_log_callback`.
 typedef _BridgeLogCallbackC = Void Function(Pointer<Utf8> message);
-typedef _SetLogCallbackC = Void Function(
-    Pointer<NativeFunction<_BridgeLogCallbackC>> cb);
+typedef _SetLogCallbackC =
+    Void Function(Pointer<NativeFunction<_BridgeLogCallbackC>> cb);
 
 // ── Dart signatures ─────────────────────────────────────────────
 
@@ -38,16 +41,16 @@ typedef _FreeJsonDart = void Function(Pointer<Utf8> json);
 typedef _GetProfileCountDart = int Function(Pointer<Int32> outCount);
 typedef _PtrProfileIndexDart = Pointer<Utf8> Function(int profileIndex);
 typedef _PtrStrDart = Pointer<Utf8> Function(Pointer<Utf8> name);
-typedef _GetSettingDart = Pointer<Utf8> Function(
-    int profileIndex, int settingId);
-typedef _SetDwordDart = int Function(
-    int profileIndex, int settingId, int value);
+typedef _GetSettingDart =
+    Pointer<Utf8> Function(int profileIndex, int settingId);
+typedef _SetDwordDart =
+    int Function(int profileIndex, int settingId, int value);
 typedef _SettingOpDart = int Function(int profileIndex, int settingId);
 typedef _StrReturnsIntDart = int Function(Pointer<Utf8> str);
 typedef _AddAppDart = int Function(int profileIndex, Pointer<Utf8> appName);
 typedef _ScanRulesDart = Pointer<Utf8> Function(int settingId);
-typedef _SetLogCallbackDart = void Function(
-    Pointer<NativeFunction<_BridgeLogCallbackC>> cb);
+typedef _SetLogCallbackDart =
+    void Function(Pointer<NativeFunction<_BridgeLogCallbackC>> cb);
 
 class BridgeFfi {
   late final DynamicLibrary _lib;
@@ -91,6 +94,7 @@ class BridgeFfi {
   late final _SettingOpDart _restoreSettingDefault;
   late final _StrReturnsIntDart _createProfile;
   late final _AddAppDart _addApplication;
+  late final _ApplyDwordDart _applyDword;
   late final _PtrStrDart _applyExclusion;
   late final _PtrStrDart _clearExclusion;
   late final _PtrStrDart _deleteProfile;
@@ -113,84 +117,111 @@ class BridgeFfi {
     // usable the moment the BridgeFfi ctor returns — we want the Dart
     // listener wired up *before* any other native call runs, otherwise
     // bridge_initialize()'s own log lines are lost.
-    _setLogCallback =
-        _lib.lookupFunction<_SetLogCallbackC, _SetLogCallbackDart>(
-            'bridge_set_log_callback');
+    _setLogCallback = _lib
+        .lookupFunction<_SetLogCallbackC, _SetLogCallbackDart>(
+          'bridge_set_log_callback',
+        );
 
     // Lifecycle
-    initialize =
-        _lib.lookupFunction<_IntVoidC, _IntVoidDart>('bridge_initialize');
-    shutdown =
-        _lib.lookupFunction<_VoidVoidC, _VoidVoidDart>('bridge_shutdown');
-    isInitialized =
-        _lib.lookupFunction<_IntVoidC, _IntVoidDart>('bridge_is_initialized');
-    _getErrorMessage =
-        _lib.lookupFunction<_PtrIntC, _PtrIntDart>('bridge_get_error_message');
+    initialize = _lib.lookupFunction<_IntVoidC, _IntVoidDart>(
+      'bridge_initialize',
+    );
+    shutdown = _lib.lookupFunction<_VoidVoidC, _VoidVoidDart>(
+      'bridge_shutdown',
+    );
+    isInitialized = _lib.lookupFunction<_IntVoidC, _IntVoidDart>(
+      'bridge_is_initialized',
+    );
+    _getErrorMessage = _lib.lookupFunction<_PtrIntC, _PtrIntDart>(
+      'bridge_get_error_message',
+    );
 
     // Session
-    createSession =
-        _lib.lookupFunction<_IntVoidC, _IntVoidDart>('bridge_create_session');
-    loadSettings =
-        _lib.lookupFunction<_IntVoidC, _IntVoidDart>('bridge_load_settings');
-    saveSettings =
-        _lib.lookupFunction<_IntVoidC, _IntVoidDart>('bridge_save_settings');
-    destroySession =
-        _lib.lookupFunction<_IntVoidC, _IntVoidDart>('bridge_destroy_session');
-    openSession =
-        _lib.lookupFunction<_IntVoidC, _IntVoidDart>('bridge_open_session');
+    createSession = _lib.lookupFunction<_IntVoidC, _IntVoidDart>(
+      'bridge_create_session',
+    );
+    loadSettings = _lib.lookupFunction<_IntVoidC, _IntVoidDart>(
+      'bridge_load_settings',
+    );
+    saveSettings = _lib.lookupFunction<_IntVoidC, _IntVoidDart>(
+      'bridge_save_settings',
+    );
+    destroySession = _lib.lookupFunction<_IntVoidC, _IntVoidDart>(
+      'bridge_destroy_session',
+    );
+    openSession = _lib.lookupFunction<_IntVoidC, _IntVoidDart>(
+      'bridge_open_session',
+    );
 
     // Profiles
-    _getProfileCount =
-        _lib.lookupFunction<_GetProfileCountC, _GetProfileCountDart>(
-            'bridge_get_profile_count');
-    _getAllProfilesJson = _lib
-        .lookupFunction<_PtrVoidC, _PtrVoidDart>('bridge_get_all_profiles_json');
-    _freeJson =
-        _lib.lookupFunction<_FreeJsonC, _FreeJsonDart>('bridge_free_json');
+    _getProfileCount = _lib
+        .lookupFunction<_GetProfileCountC, _GetProfileCountDart>(
+          'bridge_get_profile_count',
+        );
+    _getAllProfilesJson = _lib.lookupFunction<_PtrVoidC, _PtrVoidDart>(
+      'bridge_get_all_profiles_json',
+    );
+    _freeJson = _lib.lookupFunction<_FreeJsonC, _FreeJsonDart>(
+      'bridge_free_json',
+    );
 
     // Applications
-    _getProfileAppsJson =
-        _lib.lookupFunction<_PtrProfileIndexC, _PtrProfileIndexDart>(
-            'bridge_get_profile_apps_json');
-    _findApplication =
-        _lib.lookupFunction<_PtrStrC, _PtrStrDart>('bridge_find_application');
+    _getProfileAppsJson = _lib
+        .lookupFunction<_PtrProfileIndexC, _PtrProfileIndexDart>(
+          'bridge_get_profile_apps_json',
+        );
+    _findApplication = _lib.lookupFunction<_PtrStrC, _PtrStrDart>(
+      'bridge_find_application',
+    );
     _getBaseProfileAppsJson = _lib.lookupFunction<_PtrVoidC, _PtrVoidDart>(
-        'bridge_get_base_profile_apps_json');
+      'bridge_get_base_profile_apps_json',
+    );
 
     // Settings
-    _getSetting = _lib
-        .lookupFunction<_GetSettingC, _GetSettingDart>('bridge_get_setting');
-    _setDwordSetting = _lib
-        .lookupFunction<_SetDwordC, _SetDwordDart>('bridge_set_dword_setting');
-    _deleteSetting = _lib
-        .lookupFunction<_SettingOpC, _SettingOpDart>('bridge_delete_setting');
-    _restoreSettingDefault =
-        _lib.lookupFunction<_SettingOpC, _SettingOpDart>(
-            'bridge_restore_setting_default');
-    _createProfile = _lib
-        .lookupFunction<_StrReturnsIntC, _StrReturnsIntDart>(
-            'bridge_create_profile');
-    _addApplication =
-        _lib.lookupFunction<_AddAppC, _AddAppDart>('bridge_add_application');
-    _applyExclusion =
-        _lib.lookupFunction<_PtrStrC, _PtrStrDart>('bridge_apply_exclusion');
-    _clearExclusion =
-        _lib.lookupFunction<_PtrStrC, _PtrStrDart>('bridge_clear_exclusion');
-    _deleteProfile =
-        _lib.lookupFunction<_PtrStrC, _PtrStrDart>('bridge_delete_profile');
-    _scanExclusionRules =
-        _lib.lookupFunction<_ScanRulesC, _ScanRulesDart>(
-            'bridge_scan_exclusion_rules');
+    _getSetting = _lib.lookupFunction<_GetSettingC, _GetSettingDart>(
+      'bridge_get_setting',
+    );
+    _setDwordSetting = _lib.lookupFunction<_SetDwordC, _SetDwordDart>(
+      'bridge_set_dword_setting',
+    );
+    _deleteSetting = _lib.lookupFunction<_SettingOpC, _SettingOpDart>(
+      'bridge_delete_setting',
+    );
+    _restoreSettingDefault = _lib.lookupFunction<_SettingOpC, _SettingOpDart>(
+      'bridge_restore_setting_default',
+    );
+    _createProfile = _lib.lookupFunction<_StrReturnsIntC, _StrReturnsIntDart>(
+      'bridge_create_profile',
+    );
+    _addApplication = _lib.lookupFunction<_AddAppC, _AddAppDart>(
+      'bridge_add_application',
+    );
+    _applyExclusion = _lib.lookupFunction<_PtrStrC, _PtrStrDart>(
+      'bridge_apply_exclusion',
+    );
+    _clearExclusion = _lib.lookupFunction<_PtrStrC, _PtrStrDart>(
+      'bridge_clear_exclusion',
+    );
+    _deleteProfile = _lib.lookupFunction<_PtrStrC, _PtrStrDart>(
+      'bridge_delete_profile',
+    );
+    _applyDword = _lib.lookupFunction<_ApplyDwordC, _ApplyDwordDart>(
+      'bridge_apply_dword',
+    );
+    _scanExclusionRules = _lib.lookupFunction<_ScanRulesC, _ScanRulesDart>(
+      'bridge_scan_exclusion_rules',
+    );
 
     // Backup
-    _exportSettings = _lib
-        .lookupFunction<_StrReturnsIntC, _StrReturnsIntDart>(
-            'bridge_export_settings');
-    _importSettings = _lib
-        .lookupFunction<_StrReturnsIntC, _StrReturnsIntDart>(
-            'bridge_import_settings');
+    _exportSettings = _lib.lookupFunction<_StrReturnsIntC, _StrReturnsIntDart>(
+      'bridge_export_settings',
+    );
+    _importSettings = _lib.lookupFunction<_StrReturnsIntC, _StrReturnsIntDart>(
+      'bridge_import_settings',
+    );
     _getDefaultBackupPath = _lib.lookupFunction<_PtrVoidC, _PtrVoidDart>(
-        'bridge_get_default_backup_path');
+      'bridge_get_default_backup_path',
+    );
   }
 
   // ── Dart-friendly wrappers ──────────────────────────────────────
@@ -216,6 +247,15 @@ class BridgeFfi {
 
   String? getProfileAppsJson(int profileIndex) =>
       _readJson(_getProfileAppsJson(profileIndex));
+
+  String? applyDword(String appName, int value) {
+    final ptr = appName.toNativeUtf8();
+    try {
+      return _readJson(_applyDword(ptr, value));
+    } finally {
+      malloc.free(ptr);
+    }
+  }
 
   String? findApplication(String appName) {
     final namePtr = appName.toNativeUtf8();
@@ -340,19 +380,19 @@ class BridgeFfi {
   /// deallocator.
   void setLogCallback(void Function(String message) callback) {
     _logCallable?.close();
-    final callable = NativeCallable<_BridgeLogCallbackC>.listener(
-      (Pointer<Utf8> msg) {
-        if (msg == nullptr) return;
-        try {
-          callback(msg.toDartString());
-        } catch (_) {
-          // Never let a Dart-side logging bug take down the app.
-          // Swallow and still free the native buffer below.
-        } finally {
-          _freeJson(msg);
-        }
-      },
-    );
+    final callable = NativeCallable<_BridgeLogCallbackC>.listener((
+      Pointer<Utf8> msg,
+    ) {
+      if (msg == nullptr) return;
+      try {
+        callback(msg.toDartString());
+      } catch (_) {
+        // Never let a Dart-side logging bug take down the app.
+        // Swallow and still free the native buffer below.
+      } finally {
+        _freeJson(msg);
+      }
+    });
     _logCallable = callable;
     _setLogCallback(callable.nativeFunction);
   }

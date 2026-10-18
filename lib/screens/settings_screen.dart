@@ -1,3 +1,4 @@
+import '../widgets/scan_controller.dart';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -49,47 +50,16 @@ class SettingsScreen extends ConsumerWidget {
   }
 }
 
-class _AutoScanSection extends ConsumerWidget {
+class _AutoScanSection extends StatelessWidget {
   const _AutoScanSection();
-
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final theme = Theme.of(context);
-    final asyncValue = ref.watch(autoScanOnLaunchProvider);
-
-    return _SectionCard(
-      icon: Icons.radar,
-      title: 'Auto-scan on launch',
-      child: asyncValue.when(
-        loading: () => const SizedBox(
-          height: 40,
-          child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
-        ),
-        error: (err, _) => Text(
-          'Failed to load setting: $err',
-          style: theme.textTheme.bodySmall,
-        ),
-        data: (enabled) => Row(
-          children: [
-            Expanded(
-              child: Text(
-                'When enabled, the app runs Scan Profiles automatically '
-                'a few seconds after startup so the Detected and Defaults '
-                'tabs are always in sync with the live driver state.',
-                style: theme.textTheme.bodyMedium,
-              ),
-            ),
-            const SizedBox(width: 16),
-            Switch(
-              value: enabled,
-              onChanged: (v) =>
-                  ref.read(autoScanOnLaunchProvider.notifier).set(v),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => const _SectionCard(
+    icon: Icons.radar,
+    title: 'Startup verification',
+    child: Text(
+      'Every launch performs one fresh driver scan to populate Managed, Detected and Defaults. Use Scan Profiles to refresh external changes while the app is open.',
+    ),
+  );
 }
 
 class _BackupSection extends StatelessWidget {
@@ -151,9 +121,9 @@ class _ExportImportSectionState extends ConsumerState<_ExportImportSection> {
         children: [
           Text(
             'Save your managed exclusion list to a portable JSON file or '
-            're-apply a previously saved list. Importing recreates each '
-            'exclusion in the driver and re-populates the Managed list — '
-            'handy after a driver reinstall.',
+            'restore saved intent and attachment identity. Existing entries '
+            'are kept, and legacy intent is imported for review without '
+            'writing to NVIDIA.',
             style: theme.textTheme.bodyMedium,
           ),
           const SizedBox(height: 6),
@@ -200,7 +170,8 @@ class _ExportImportSectionState extends ConsumerState<_ExportImportSection> {
     );
     if (picked == null || !mounted) return;
 
-    ref.read(isExportingOrImportingRulesProvider.notifier).state = true;
+    final exportBusy = ref.read(isExportingOrImportingRulesProvider.notifier);
+    exportBusy.state = true;
     try {
       final n = await ref.read(rulesExportServiceProvider).exportToFile(picked);
       if (!mounted) return;
@@ -212,9 +183,7 @@ class _ExportImportSectionState extends ConsumerState<_ExportImportSection> {
       if (!mounted) return;
       NotificationService.showError('Export failed: $e', context: context);
     } finally {
-      if (mounted) {
-        ref.read(isExportingOrImportingRulesProvider.notifier).state = false;
-      }
+      exportBusy.state = false;
     }
   }
 
@@ -238,10 +207,26 @@ class _ExportImportSectionState extends ConsumerState<_ExportImportSection> {
     final path = picked.files.single.path;
     if (path == null || !mounted) return;
 
-    ref.read(isExportingOrImportingRulesProvider.notifier).state = true;
+    final importBusy = ref.read(isExportingOrImportingRulesProvider.notifier);
+    final mutationBusy = ref.read(isMutatingProvider.notifier);
+    var ownsMutation = false;
+    importBusy.state = true;
     RulesImportResult? result;
     try {
-      result = await ref.read(rulesExportServiceProvider).importFromFile(path);
+      final service = ref.read(rulesExportServiceProvider);
+      final preview = await service.preview(path);
+      if (!mounted) return;
+      final confirmed = await ConfirmationDialog.show(
+        context,
+        title: 'Import managed rules?',
+        message: preview,
+        confirmLabel: 'Import',
+      );
+      if (!confirmed || !mounted || ref.read(bridgeBusyProvider)) return;
+      mutationBusy.state = true;
+      ownsMutation = true;
+      result = await service.importFromFile(path);
+      if (mounted) await runScan(context, ref, silent: true);
     } on FormatException catch (e) {
       if (!mounted) return;
       NotificationService.showError(
@@ -254,11 +239,11 @@ class _ExportImportSectionState extends ConsumerState<_ExportImportSection> {
       NotificationService.showError('Import failed: $e', context: context);
       return;
     } finally {
-      if (mounted) {
-        ref.read(isExportingOrImportingRulesProvider.notifier).state = false;
-      }
+      importBusy.state = false;
+      if (ownsMutation) mutationBusy.state = false;
     }
 
+    if (!mounted) return;
     await ref.read(managedRulesProvider.notifier).refresh();
     if (!mounted) return;
 

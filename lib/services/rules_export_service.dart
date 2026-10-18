@@ -4,31 +4,24 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import '../models/rules_export.dart';
-import 'add_program_service.dart';
+import 'apply_exclusion_service.dart';
+import 'nvapi_service.dart';
+import '../models/managed_rule.dart';
+import '../models/rule_intent.dart';
+import '../models/attachment_identity.dart';
 import 'managed_rules_repository.dart';
 
-/// Serialises the local managed-rules table to / from a portable JSON
-/// document so the user can quickly re-create their exclusion list after a
-/// driver reinstall wipes NVIDIA's DRS database.
-///
-/// Design notes:
-///   * Export is local-DB-only; it does not talk to NVAPI. The intended
-///     state of each rule is what we captured when the user added it.
-///   * Import delegates to [AddProgramService.commit] for each entry so
-///     the NVAPI write + local-DB upsert go through the exact same code
-///     path as "Add Program". Entries whose `.exe` is no longer on disk
-///     are skipped with a warning — re-importing later, once the game is
-///     reinstalled, will pick them up.
+/// Versioned intent exports. Existing entries are preserved; legacy entries
+/// are imported for review without driver writes. Explicit/default entries
+/// use the same verified mutation path as interactive actions.
 class RulesExportService {
   final ManagedRulesRepository _repo;
-  final AddProgramService _addProgram;
+  final ApplyExclusionService _apply;
+  final NvapiService _nvapi;
   final String? _appVersion;
 
-  RulesExportService(
-    this._repo,
-    this._addProgram, {
-    String? appVersion,
-  }) : _appVersion = appVersion;
+  RulesExportService(this._repo, this._apply, this._nvapi, {String? appVersion})
+    : _appVersion = appVersion;
 
   /// Write the current managed-rules table to [filePath] as a pretty-printed
   /// JSON document. Returns the number of rules written.
@@ -40,13 +33,17 @@ class RulesExportService {
       exportedAt: DateTime.now().toUtc(),
       appVersion: _appVersion,
       rules: rules
-          .map((r) => RulesExportEntry(
-                exePath: r.exePath,
-                exeName: r.exeName,
-                profileName: r.profileName,
-                profileWasPredefined: r.profileWasPredefined,
-                intendedValue: r.intendedValue,
-              ))
+          .map(
+            (r) => RulesExportEntry(
+              exePath: r.exePath,
+              exeName: r.exeName,
+              profileName: r.profileName,
+              profileWasPredefined: r.profileWasPredefined,
+              intendedValue: r.intendedValue,
+              intentKind: r.intentKind,
+              attachmentPath: r.attachmentPath,
+            ),
+          )
           .toList(),
     );
 
@@ -56,17 +53,7 @@ class RulesExportService {
     return rules.length;
   }
 
-  /// Parse [filePath] and re-apply every rule through [AddProgramService].
-  ///
-  /// [skipMissingFiles] controls what happens when an entry's `.exe` is not
-  /// currently on disk. When true (default), those entries are skipped and
-  /// surfaced via [RulesImportResult.skippedMissingFile]. When false, they
-  /// are fed into the NVAPI flow anyway (NVAPI accepts the write — the
-  /// exclusion just won't match until the exe reappears).
-  Future<RulesImportResult> importFromFile(
-    String filePath, {
-    bool skipMissingFiles = true,
-  }) async {
+  Future<RulesExportDocument> readDocument(String filePath) async {
     final raw = await File(filePath).readAsString();
     // Convert dart:convert's raw FormatException into a user-friendly
     // message. The default one quotes the offending character index
@@ -82,9 +69,7 @@ class RulesExportService {
       );
     }
     if (decoded is! Map<String, dynamic>) {
-      throw const FormatException(
-        'Expected a JSON object at the top level.',
-      );
+      throw const FormatException('Expected a JSON object at the top level.');
     }
     final RulesExportDocument doc;
     try {
@@ -94,6 +79,31 @@ class RulesExportService {
         'Import file has the wrong shape for a rules export: $e',
       );
     }
+
+    return doc;
+  }
+
+  Future<String> preview(String filePath) async {
+    final doc = await readDocument(filePath);
+    final existing = await _repo.getAllRules();
+    return '${doc.rules.length} imported entries. Existing managed entries are kept unchanged. '
+        'Legacy intent is imported for review without writing to NVIDIA. '
+        'Explicit values and restore-default intent affect every application sharing a profile. Conflicts with existing shared-profile intent are rejected.\n\n'
+        '${doc.rules.map((r) => '${r.exePath}: ${existing.any((e) => normalizeWindowsPath(e.exePath) == normalizeWindowsPath(r.exePath)) ? 'keep existing' : r.intentKind.name} (${r.intendedValue.toRadixString(16)})').join('\n')}';
+  }
+
+  /// Parse [filePath] and re-apply every rule through [ApplyExclusionService].
+  ///
+  /// [skipMissingFiles] controls what happens when an entry's `.exe` is not
+  /// currently on disk. When true (default), those entries are skipped and
+  /// surfaced via [RulesImportResult.skippedMissingFile]. When false, they
+  /// are fed into the NVAPI flow anyway (NVAPI accepts the write — the
+  /// exclusion just won't match until the exe reappears).
+  Future<RulesImportResult> importFromFile(
+    String filePath, {
+    bool skipMissingFiles = true,
+  }) async {
+    final doc = await readDocument(filePath);
 
     var imported = 0;
     var alreadyManaged = 0;
@@ -111,26 +121,58 @@ class RulesExportService {
       // F-13.
       final normalizedPath = p.normalize(entry.exePath);
 
-      if (skipMissingFiles && !File(normalizedPath).existsSync()) {
+      if (skipMissingFiles &&
+          !isBareAttachment(normalizedPath) &&
+          !File(normalizedPath).existsSync()) {
         skippedMissing++;
         continue;
       }
 
       final existing = await _repo.getRuleByExePath(normalizedPath);
-      final wasAlreadyManaged = existing != null;
-
+      if (existing != null) {
+        alreadyManaged++;
+        continue;
+      }
       try {
-        final result = await _addProgram.commit(normalizedPath);
+        final now = DateTime.now();
+        final seed = ManagedRule(
+          exePath: normalizedPath,
+          exeName: entry.exeName,
+          profileName: entry.profileName,
+          profileWasPredefined: entry.profileWasPredefined,
+          profileWasCreated: false,
+          intendedValue: entry.intendedValue,
+          intentKind: entry.intentKind,
+          attachmentPath: entry.attachmentPath,
+          createdAt: now,
+          updatedAt: now,
+        );
+        if (entry.intentKind == RuleIntent.legacy) {
+          await _repo.insertRule(seed);
+          imported++;
+          continue;
+        }
+        if (isBareAttachment(normalizedPath) &&
+            (await _nvapi.findApplication(normalizedPath))?['found'] != true) {
+          failed++;
+          errors.add(
+            '${entry.exeName}: bare attachment is not known to the driver.',
+          );
+          continue;
+        }
+        final result = await _apply.apply(
+          normalizedPath,
+          preFetchedExisting: seed,
+          value: entry.intendedValue,
+          intentKind: entry.intentKind,
+          preserveSharedIntent: true,
+        );
         if (!result.success) {
           failed++;
           errors.add('${entry.exeName}: ${result.errorMessage ?? "failed"}');
           continue;
         }
-        if (wasAlreadyManaged) {
-          alreadyManaged++;
-        } else {
-          imported++;
-        }
+        imported++;
       } catch (e) {
         failed++;
         errors.add('${entry.exeName}: $e');

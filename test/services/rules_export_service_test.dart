@@ -1,199 +1,154 @@
 import 'dart:convert';
 import 'dart:io';
-
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mocktail/mocktail.dart';
-import 'package:path/path.dart' as p;
-import 'package:shadowplay_toggler/models/add_program_result.dart';
 import 'package:shadowplay_toggler/models/rules_export.dart';
+import 'package:shadowplay_toggler/models/rule_intent.dart';
+import 'package:shadowplay_toggler/services/apply_exclusion_service.dart';
 import 'package:shadowplay_toggler/services/rules_export_service.dart';
-
 import '_fakes.dart';
+import 'memory_driver.dart';
 
 void main() {
-  setUpAll(() {
-    registerCommonFallbackValues();
+  late Directory temp;
+  setUp(() {
+    temp = Directory.systemTemp.createTempSync('rules_export_test_');
   });
-
-  group('RulesExportService.importFromFile (F-13 path normalisation)', () {
-    late MockManagedRulesRepository repo;
-    late MockAddProgramService addProgram;
-    late RulesExportService service;
-    late Directory tempDir;
-
-    setUp(() {
-      repo = MockManagedRulesRepository();
-      addProgram = MockAddProgramService();
-      service = RulesExportService(repo, addProgram);
-
-      tempDir = Directory.systemTemp.createTempSync('rules_export_test_');
-    });
-
-    tearDown(() {
-      if (tempDir.existsSync()) {
-        tempDir.deleteSync(recursive: true);
-      }
-    });
-
-    /// Writes a minimal, schema-v1 export document to disk and returns the
-    /// file path. [exePaths] are emitted verbatim so the test can exercise
-    /// the denormalised form.
-    String writeDoc(List<String> exePaths) {
-      final file = File(p.join(tempDir.path, 'export.json'));
-      file.writeAsStringSync(jsonEncode({
-        'schemaVersion': RulesExportDocument.currentSchemaVersion,
-        'format': RulesExportDocument.formatId,
-        'exportedAt': DateTime.now().toUtc().toIso8601String(),
-        'rules': [
-          for (final path in exePaths)
-            {
-              'exePath': path,
-              'exeName': p.basename(path.replaceAll('\\', '/')),
-              'profileName': p.basename(path.replaceAll('\\', '/')),
-              'profileWasPredefined': false,
-              'intendedValue': '0x10000000',
-            },
-        ],
-      }));
-      return file.path;
-    }
-
-    test(
-      'normalises exePath before DB lookup and commit '
-      '(skipMissingFiles: false)',
-      () async {
-        final denormalised = r'C:\Games\\foo.exe';
-        final expected = p.normalize(denormalised);
-        final docPath = writeDoc([denormalised]);
-
-        when(() => repo.getRuleByExePath(any()))
-            .thenAnswer((_) async => null);
-        when(() => addProgram.commit(any())).thenAnswer((_) async {
-          return const AddProgramResult(
-            success: true,
-            exePath: '',
-            exeName: 'foo.exe',
-            profileName: 'foo.exe',
-            profileAlreadyExisted: false,
-            exclusionAlreadyApplied: false,
-            needsUserConfirmation: false,
-          );
-        });
-
-        final result = await service.importFromFile(
-          docPath,
-          skipMissingFiles: false,
-        );
-
-        expect(result.total, 1);
-        expect(result.failed, 0);
-        // Both repo lookup and add-program commit see the normalised path
-        // — the whole point of F-13.
-        verify(() => repo.getRuleByExePath(expected)).called(1);
-        verify(() => addProgram.commit(expected)).called(1);
-      },
-    );
-
-    test(
-      'a pre-existing row at the normalised path is counted as '
-      'already-managed, not re-imported',
-      () async {
-        final denormalised = r'C:\Games\.\bar.exe';
-        final normalised = p.normalize(denormalised);
-        final docPath = writeDoc([denormalised]);
-
-        when(() => repo.getRuleByExePath(normalised))
-            .thenAnswer((_) async => fakeManagedRule(
-                  id: 99,
-                  exePath: normalised,
-                  exeName: 'bar.exe',
-                ));
-        when(() => addProgram.commit(any())).thenAnswer((_) async {
-          return const AddProgramResult(
-            success: true,
-            exePath: '',
-            exeName: 'bar.exe',
-            profileName: 'bar.exe',
-            profileAlreadyExisted: true,
-            exclusionAlreadyApplied: false,
-            needsUserConfirmation: false,
-          );
-        });
-
-        final result = await service.importFromFile(
-          docPath,
-          skipMissingFiles: false,
-        );
-
-        expect(result.alreadyManaged, 1);
-        expect(result.imported, 0);
-      },
-    );
-
-    test('malformed JSON bubbles up as a readable FormatException '
-        '(F-11)', () async {
-      final file = File(p.join(tempDir.path, 'garbage.json'));
-      file.writeAsStringSync('}{');
-
-      expect(
-        () => service.importFromFile(file.path),
-        throwsA(isA<FormatException>().having(
-          (e) => e.message,
-          'message',
-          contains('not a valid JSON document'),
-        )),
-      );
-    });
-
-    test('top-level array instead of object throws a shape error '
-        '(F-11)', () async {
-      final file = File(p.join(tempDir.path, 'array.json'));
-      file.writeAsStringSync('[1,2,3]');
-
-      expect(
-        () => service.importFromFile(file.path),
-        throwsA(isA<FormatException>().having(
-          (e) => e.message,
-          'message',
-          contains('JSON object at the top level'),
-        )),
-      );
-    });
+  tearDown(() {
+    temp.deleteSync(recursive: true);
   });
-
-  group('RulesExportEntry._parseIntendedValue (F-37)', () {
-    test('accepts hex strings and bare ints', () {
-      final entry = RulesExportEntry.fromJson(const {
-        'exePath': r'C:\Games\foo.exe',
-        'exeName': 'foo.exe',
-        'profileName': 'foo.exe',
-        'profileWasPredefined': false,
-        'intendedValue': '0x10000000',
-      });
-      expect(entry.intendedValue, 0x10000000);
-
-      final entry2 = RulesExportEntry.fromJson(const {
-        'exePath': r'C:\Games\foo.exe',
-        'exeName': 'foo.exe',
-        'profileName': 'foo.exe',
-        'profileWasPredefined': false,
-        'intendedValue': 42,
-      });
-      expect(entry2.intendedValue, 42);
-    });
-
-    test('unparsable intendedValue throws instead of silently defaulting',
-        () {
+  test('round trip explicit, default, legacy and bare identities', () async {
+    final rows = [
+      fakeManagedRule(exePath: 'enabled.exe'),
+      fakeManagedRule(
+        exePath: 'default.exe',
+      ).copyWith(intentKind: RuleIntent.restoreDefault, intendedValue: 0),
+      fakeManagedRule(
+        exePath: 'custom.exe',
+        intendedValue: 42,
+      ).copyWith(attachmentPath: 'custom.exe'),
+      fakeManagedRule(
+        exePath: 'legacy.exe',
+        intendedValue: 0,
+      ).copyWith(intentKind: RuleIntent.legacy),
+    ];
+    final driver = MemoryDriver([
+      for (final r in rows) DriverProfile(r.exePath, [r.exePath], 1),
+    ]);
+    final source = MemoryRules(rows);
+    final target = MemoryRules();
+    final file = '${temp.path}/export.json';
+    await RulesExportService(
+      source,
+      ApplyExclusionService(driver, source),
+      driver,
+    ).exportToFile(file);
+    final result = await RulesExportService(
+      target,
+      ApplyExclusionService(driver, target),
+      driver,
+    ).importFromFile(file);
+    expect(result.imported, 4);
+    expect(result.failed, 0);
+    expect(driver.find('enabled.exe')!.value, 0x10000000);
+    expect(driver.find('default.exe')!.value, isNull);
+    expect(driver.find('custom.exe')!.value, 42);
+    expect(driver.find('legacy.exe')!.value, 1);
+    expect(
+      (await target.getRuleByExePath('default.exe'))!.intentKind,
+      RuleIntent.restoreDefault,
+    );
+    expect(
+      (await target.getRuleByExePath('custom.exe'))!.attachmentPath,
+      'custom.exe',
+    );
+  });
+  test(
+    'existing entries are kept without writes; v1 imported for review',
+    () async {
+      final row = fakeManagedRule(exePath: 'existing.exe', intendedValue: 42);
+      final repo = MemoryRules([row]);
+      final driver = MemoryDriver();
+      final file = File('${temp.path}/legacy.json')
+        ..writeAsStringSync(
+          jsonEncode({
+            'schemaVersion': 1,
+            'format': RulesExportDocument.formatId,
+            'rules': [
+              {'exePath': 'existing.exe', 'intendedValue': 0x10000000},
+              {'exePath': 'new.exe', 'intendedValue': 0},
+            ],
+          }),
+        );
+      final service = RulesExportService(
+        repo,
+        ApplyExclusionService(driver, repo),
+        driver,
+      );
+      expect(await service.preview(file.path), contains('keep existing'));
+      final result = await service.importFromFile(file.path);
+      expect(result.alreadyManaged, 1);
+      expect(result.imported, 1);
       expect(
-        () => RulesExportEntry.fromJson(const {
-          'exePath': r'C:\Games\foo.exe',
-          'exeName': 'foo.exe',
-          'profileName': 'foo.exe',
-          'profileWasPredefined': false,
-          'intendedValue': 'banana',
+        (await repo.getRuleByExePath('new.exe'))!.intentKind,
+        RuleIntent.legacy,
+      );
+      expect((await repo.getRuleByExePath('existing.exe'))!.intendedValue, 42);
+      expect(driver.writes, 0);
+    },
+  );
+  test(
+    'missing full paths skip and unknown bare attachments report failure',
+    () async {
+      final repo = MemoryRules();
+      final driver = MemoryDriver();
+      final file = File('${temp.path}/missing.json')
+        ..writeAsStringSync(
+          jsonEncode({
+            'schemaVersion': 2,
+            'format': RulesExportDocument.formatId,
+            'rules': [
+              {'exePath': 'Z:/does-not-exist/a.exe', 'intentKind': 'explicit'},
+              {'exePath': 'unknown.exe', 'intentKind': 'explicit'},
+            ],
+          }),
+        );
+      final result = await RulesExportService(
+        repo,
+        ApplyExclusionService(driver, repo),
+        driver,
+      ).importFromFile(file.path);
+      expect(result.skippedMissingFile, 1);
+      expect(result.failed, 1);
+      expect(driver.writes, 0);
+    },
+  );
+  test('invalid DWORDs and malformed documents are rejected', () async {
+    for (final value in ['banana', -1, 0x100000000]) {
+      expect(
+        () => RulesExportEntry.fromJson({
+          'exePath': 'a.exe',
+          'intendedValue': value,
         }),
-        throwsA(isA<FormatException>()),
+        throwsFormatException,
       );
-    });
+    }
+    final repo = MemoryRules();
+    final driver = MemoryDriver();
+    final service = RulesExportService(
+      repo,
+      ApplyExclusionService(driver, repo),
+      driver,
+    );
+    for (final raw in [
+      '}{',
+      '[]',
+      '{"schemaVersion":99,"format":"${RulesExportDocument.formatId}"}',
+    ]) {
+      final file = File('${temp.path}/bad.json')..writeAsStringSync(raw);
+      await expectLater(
+        service.importFromFile(file.path),
+        throwsFormatException,
+      );
+    }
   });
 }

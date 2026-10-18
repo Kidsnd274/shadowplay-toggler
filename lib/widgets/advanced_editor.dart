@@ -1,3 +1,4 @@
+import 'profile_scope_confirmation.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -5,14 +6,15 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../constants/app_constants.dart';
-import '../constants/nvapi_status.dart';
+import '../models/rule_intent.dart';
+import '../models/attachment_identity.dart';
+import '../providers/apply_exclusion_provider.dart';
+import '../providers/scan_provider.dart';
+import 'scan_controller.dart';
 import '../models/exclusion_rule.dart';
 import '../providers/database_provider.dart';
-import '../providers/managed_rules_provider.dart';
-import '../providers/nvapi_service_provider.dart';
 import '../providers/reconciliation_provider.dart';
 import '../services/notification_service.dart';
-import '../services/nvapi_service.dart';
 
 /// Known community-identified values for the capture-exclusion setting.
 /// Keep this list short — only add entries for values we've verified have
@@ -22,13 +24,15 @@ const List<_KnownValue> _knownValues = [
   _KnownValue(
     label: 'Exclude from capture',
     hex: AppConstants.captureDisableValue,
-    description: 'Community-identified. Disables NVIDIA overlay/capture '
+    description:
+        'Community-identified. Disables NVIDIA overlay/capture '
         'for this application.',
   ),
   _KnownValue(
     label: 'No override (clear)',
     hex: AppConstants.captureEnableValue,
-    description: 'Zero-value override. Prefer "Reset to default" — '
+    description:
+        'Zero-value override. Prefer "Reset to default" — '
         'writing 0x00000000 is semantically different from deleting '
         'the setting key.',
   ),
@@ -58,11 +62,7 @@ class AdvancedEditor extends ConsumerStatefulWidget {
   /// panel still respects NVAPI-ready state.
   final bool allowEdit;
 
-  const AdvancedEditor({
-    super.key,
-    required this.rule,
-    this.allowEdit = false,
-  });
+  const AdvancedEditor({super.key, required this.rule, this.allowEdit = false});
 
   @override
   ConsumerState<AdvancedEditor> createState() => _AdvancedEditorState();
@@ -79,7 +79,7 @@ class _AdvancedEditorState extends ConsumerState<AdvancedEditor> {
 
   /// Cached profile index. -1 while the lookup has never succeeded, null
   /// while we have no data at all yet.
-  int? _profileIndex;
+  int _readGeneration = 0;
 
   @override
   void initState() {
@@ -99,7 +99,7 @@ class _AdvancedEditorState extends ConsumerState<AdvancedEditor> {
         oldWidget.rule.profileName != widget.rule.profileName) {
       _hexController.text = _formatHex(widget.rule.currentValue);
       _live = null;
-      _profileIndex = null;
+      _readGeneration++;
       if (_expanded) {
         unawaited(_refreshLiveInfo());
       }
@@ -120,49 +120,39 @@ class _AdvancedEditorState extends ConsumerState<AdvancedEditor> {
   }
 
   Future<void> _refreshLiveInfo() async {
-    final index = await _resolveProfileIndex();
-    if (!mounted) return;
-    if (index == null) {
-      setState(() {
-        _live = null;
-        _profileIndex = -1;
-      });
+    final selected = widget.rule;
+    final generation = ++_readGeneration;
+    final scan = await ref.read(scanServiceProvider).scanProfiles();
+    if (!mounted ||
+        generation != _readGeneration ||
+        widget.rule.exePath != selected.exePath) {
       return;
     }
-
-    try {
-      final nvapi = ref.read(nvapiServiceProvider);
-      final data = await nvapi.getSetting(index, AppConstants.captureSettingId);
-      if (!mounted) return;
-      setState(() {
-        _profileIndex = index;
-        _live = data != null ? _SettingSnapshot.fromMap(data) : null;
-        _hexController.text =
-            _formatHex(_live?.currentValue ?? widget.rule.currentValue);
-      });
-    } on NvapiBridgeException {
-      if (!mounted) return;
-      setState(() {
-        _profileIndex = index;
-        _live = null;
-      });
-    }
-  }
-
-  /// Looks up the profile index by profile name using the full profile
-  /// list. Cached per panel lifetime.
-  Future<int?> _resolveProfileIndex() async {
-    if (_profileIndex != null && _profileIndex! >= 0) return _profileIndex;
-    try {
-      final nvapi = ref.read(nvapiServiceProvider);
-      final profiles = await nvapi.getAllProfiles();
-      for (final p in profiles) {
-        if (p.name == widget.rule.profileName) return p.index;
-      }
-    } on NvapiBridgeException {
-      return null;
-    }
-    return null;
+    final observations = scan.observations.where(
+      (s) =>
+          normalizeWindowsPath(s.appExePath) ==
+              normalizeWindowsPath(selected.exePath) ||
+          (s.profileName == selected.profileName &&
+              isBareAttachment(s.appExePath) &&
+              attachmentBasename(s.appExePath) ==
+                  attachmentBasename(selected.exePath)),
+    );
+    final observation = observations.length == 1 ? observations.single : null;
+    setState(() {
+      _live = observation == null || !observation.readSucceeded
+          ? null
+          : _SettingSnapshot(
+              currentValue: observation.currentValue,
+              predefinedValue: observation.isPredefinedValid
+                  ? observation.predefinedValue
+                  : null,
+              isCurrentPredefined: observation.isCurrentPredefined,
+              settingLocation: observation.settingPresent
+                  ? observation.settingLocation
+                  : 'Absent (default)',
+            );
+      if (_live != null) _hexController.text = _formatHex(_live!.currentValue);
+    });
   }
 
   /// Backstop for raw hex writes while a scan or reconciliation is in
@@ -180,118 +170,67 @@ class _AdvancedEditorState extends ConsumerState<AdvancedEditor> {
   }
 
   Future<void> _applyHex() async {
-    if (!_assertBridgeFree()) return;
-    final parsed = _parseHex(_hexController.text);
-    if (parsed == null) {
+    final value = _parseHex(_hexController.text);
+    if (value == null || value < 0 || value > 0xffffffff) {
       NotificationService.showWarning(
-        'Enter a valid hex value (e.g. 0x10000000 or 10000000).',
+        'Enter a valid 32-bit hexadecimal value.',
       );
       return;
     }
-
-    final index = await _resolveProfileIndex();
-    if (index == null) {
-      NotificationService.showError(
-        'Could not locate profile ${widget.rule.profileName}.',
-      );
-      return;
-    }
-
-    setState(() => _busy = true);
-    try {
-      final nvapi = ref.read(nvapiServiceProvider);
-      final status = await nvapi.setDwordSettingRaw(
-        index,
-        AppConstants.captureSettingId,
-        parsed,
-      );
-      if (status != 0) {
-        NotificationService.showError(
-          humanizeNvapiStatus(
-            status,
-            'Failed to write setting.',
-          ),
-        );
-        return;
-      }
-      await nvapi.saveSettings();
-      await _persistIntendedValue(parsed);
-      await _refreshLiveInfo();
-      NotificationService.showSuccess(
-        'Setting updated to ${_formatHex(parsed)}.',
-      );
-      NotificationService.showRestartTargetHint(widget.rule.exeName);
-    } on NvapiBridgeException catch (e) {
-      NotificationService.showError(
-        humanizeNvapiStatus(e.statusCode, 'Failed to write setting.'),
-        details: e.toString(),
-      );
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+    await _mutate(value, RuleIntent.explicit);
   }
 
-  Future<void> _resetToDefault() async {
+  Future<void> _resetToDefault() => _mutate(0, RuleIntent.restoreDefault);
+
+  Future<void> _mutate(int value, RuleIntent intent) async {
     if (!_assertBridgeFree()) return;
-    final index = await _resolveProfileIndex();
-    if (index == null) {
-      NotificationService.showError(
-        'Could not locate profile ${widget.rule.profileName}.',
-      );
-      return;
-    }
-
-    setState(() => _busy = true);
-    try {
-      final nvapi = ref.read(nvapiServiceProvider);
-      final status = await nvapi.restoreSettingDefaultRaw(
-        index,
-        AppConstants.captureSettingId,
-      );
-      if (status != 0) {
-        // Some profiles have no predefined value — fall back to delete.
-        final deleteStatus = await nvapi.deleteSettingRaw(
-          index,
-          AppConstants.captureSettingId,
-        );
-        if (deleteStatus != 0) {
-          NotificationService.showError(
-            humanizeNvapiStatus(
-              deleteStatus,
-              'Failed to reset setting.',
-            ),
-          );
-          return;
-        }
-      }
-      await nvapi.saveSettings();
-      await _refreshLiveInfo();
-      NotificationService.showSuccess('Setting reset to default.');
-      NotificationService.showRestartTargetHint(widget.rule.exeName);
-    } on NvapiBridgeException catch (e) {
-      NotificationService.showError(
-        humanizeNvapiStatus(e.statusCode, 'Failed to reset setting.'),
-        details: e.toString(),
-      );
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _persistIntendedValue(int value) async {
-    // Only managed rules are tracked in the local DB. For detected/default
-    // rules we leave persistence to the adopt flow (plan 27).
-    if (widget.rule.source != ExclusionSource.managed) return;
-
-    final repo = ref.read(managedRulesRepositoryProvider);
-    final existing = await repo.getRuleByExePath(widget.rule.exePath);
-    if (existing == null) return;
-
-    final now = DateTime.now();
-    await repo.updateRule(
-      existing.copyWith(intendedValue: value, updatedAt: now),
+    final selected = widget.rule;
+    final confirmed = await confirmProfileScope(
+      context,
+      ref,
+      paths: [selected.exePath],
+      title: 'Apply profile setting?',
+      message: intent == RuleIntent.restoreDefault
+          ? 'Restore NVIDIA default, which may still exclude capture.'
+          : 'Write ${_formatHex(value)} to the entire profile.',
     );
-    await ref.read(managedRulesProvider.notifier).refresh();
+    if (!confirmed || !mounted || ref.read(bridgeBusyProvider)) return;
+    setState(() => _busy = true);
+    final mutationBusy = ref.read(isMutatingProvider.notifier);
+    mutationBusy.state = true;
+    try {
+      final existing = await ref
+          .read(managedRulesRepositoryProvider)
+          .getRuleByExePath(selected.exePath);
+      if (existing == null) return;
+      final result = await ref
+          .read(applyExclusionServiceProvider)
+          .apply(
+            selected.exePath,
+            preFetchedExisting: existing,
+            value: value,
+            intentKind: intent,
+          );
+      if (!mounted) return;
+      await runScan(context, ref, silent: true);
+      if (!mounted) return;
+      if (result.success) {
+        NotificationService.showSuccess(
+          intent == RuleIntent.restoreDefault
+              ? 'NVIDIA default restored. The effective default may still exclude capture.'
+              : 'Setting updated to ${_formatHex(value)}.',
+        );
+        NotificationService.showRestartTargetHint(selected.exeName);
+      } else {
+        NotificationService.showError(result.errorMessage ?? 'Update failed.');
+      }
+      if (widget.rule.exePath == selected.exePath) await _refreshLiveInfo();
+    } finally {
+      mutationBusy.state = false;
+      if (mounted) {
+        setState(() => _busy = false);
+      }
+    }
   }
 
   @override
@@ -309,10 +248,7 @@ class _AdvancedEditorState extends ConsumerState<AdvancedEditor> {
           InkWell(
             onTap: _toggleExpanded,
             child: Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 12,
-                vertical: 10,
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               child: Row(
                 children: [
                   Icon(
@@ -324,10 +260,7 @@ class _AdvancedEditorState extends ConsumerState<AdvancedEditor> {
                   const SizedBox(width: 6),
                   const Icon(Icons.code, size: 16),
                   const SizedBox(width: 6),
-                  Text(
-                    'Advanced',
-                    style: theme.textTheme.labelLarge,
-                  ),
+                  Text('Advanced', style: theme.textTheme.labelLarge),
                   const Spacer(),
                   Text(
                     'Setting 0x${AppConstants.captureSettingId.toRadixString(16).toUpperCase()}',
@@ -427,15 +360,23 @@ class _RawInfoTable extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _kv(theme, 'Setting ID',
-            '0x${AppConstants.captureSettingId.toRadixString(16).toUpperCase().padLeft(8, '0')}'),
-        _kv(theme, 'Setting name',
-            'Capture exclusion (community-identified)'),
+        _kv(
+          theme,
+          'Setting ID',
+          '0x${AppConstants.captureSettingId.toRadixString(16).toUpperCase().padLeft(8, '0')}',
+        ),
+        _kv(theme, 'Setting name', 'Capture exclusion (community-identified)'),
         _kv(
           theme,
           'Current value',
-          _formatHex(live?.currentValue ?? rule.currentValue),
-          suffix: _decimalOf(live?.currentValue ?? rule.currentValue),
+          live == null
+              ? 'Unknown'
+              : live!.settingLocation == 'Absent (default)'
+              ? 'Not set (default)'
+              : _formatHex(live!.currentValue),
+          suffix: live == null || live!.settingLocation == 'Absent (default)'
+              ? null
+              : _decimalOf(live!.currentValue),
         ),
         if (live?.predefinedValue != null)
           _kv(
@@ -514,9 +455,7 @@ class _HexEditorRow extends StatelessWidget {
                 enabled: !busy,
                 style: const TextStyle(fontFamily: 'monospace'),
                 inputFormatters: [
-                  FilteringTextInputFormatter.allow(
-                    RegExp(r'[0-9a-fA-FxX]'),
-                  ),
+                  FilteringTextInputFormatter.allow(RegExp(r'[0-9a-fA-FxX]')),
                 ],
                 decoration: const InputDecoration(
                   hintText: '0x10000000',
@@ -633,26 +572,6 @@ class _SettingSnapshot {
     required this.isCurrentPredefined,
     required this.settingLocation,
   });
-
-  factory _SettingSnapshot.fromMap(Map<String, dynamic> map) {
-    int? parse(dynamic v) {
-      if (v is int) return v;
-      if (v is String) {
-        final cleaned = v.startsWith('0x') || v.startsWith('0X')
-            ? v.substring(2)
-            : v;
-        return int.tryParse(cleaned, radix: 16);
-      }
-      return null;
-    }
-
-    return _SettingSnapshot(
-      currentValue: parse(map['currentValue']) ?? 0,
-      predefinedValue: parse(map['predefinedValue']),
-      isCurrentPredefined: (map['isCurrentPredefined'] as bool?) ?? false,
-      settingLocation: map['settingLocation'] as String?,
-    );
-  }
 }
 
 // ── Shared helpers ──────────────────────────────────────────────────

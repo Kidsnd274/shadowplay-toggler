@@ -27,8 +27,9 @@ final isReconcilingProvider = StateProvider<bool>((ref) => false);
 /// Per-profile state is published separately into
 /// [profileExclusionStateProvider] so widgets can read live exclusion
 /// state without depending on the reconciliation result staying around.
-final lastReconciliationProvider =
-    StateProvider<ReconciliationResult?>((ref) => null);
+final lastReconciliationProvider = StateProvider<ReconciliationResult?>(
+  (ref) => null,
+);
 
 /// True while any NVAPI-touching background job is running — specifically
 /// a full-DRS scan worker isolate or the startup reconciliation pass. UI
@@ -44,5 +45,7 @@ final lastReconciliationProvider =
 final bridgeBusyProvider = Provider<bool>((ref) {
   final scanning = ref.watch(isScanningProvider);
   final reconciling = ref.watch(isReconcilingProvider);
-  return scanning || reconciling;
+  return scanning || reconciling || ref.watch(isMutatingProvider);
 });
+
+final isMutatingProvider = StateProvider<bool>((ref) => false);

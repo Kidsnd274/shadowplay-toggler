@@ -1,123 +1,61 @@
-import '../constants/app_constants.dart';
-import '../models/app_exception.dart';
 import '../models/batch_result.dart';
 import '../models/managed_rule.dart';
+import '../models/rule_intent.dart';
+import 'apply_exclusion_service.dart';
 import 'managed_rules_repository.dart';
 import 'nvapi_service.dart';
 import 'remove_exclusion_service.dart';
 
-/// Batch enable/disable for multiple managed rules.
-///
-/// Enable = apply the capture-exclusion value to the rule's profile.
-/// Disable = clear the setting (restore default / delete), but keep the
-/// local DB row so the rule can be re-enabled with one click.
-///
-/// Individual failures don't abort the batch — they are collected into
-/// [BatchResult.errors] and the rest of the queue still runs. The
-/// underlying native calls (`bridge_apply_exclusion` /
-/// `bridge_clear_exclusion`) each save the DRS database internally, so
-/// this service does not perform a separate `SaveSettings` at the end.
 class BatchService {
-  final NvapiService _nvapi;
-  final RemoveExclusionService _removeService;
-  final ManagedRulesRepository _repo;
+  final ApplyExclusionService _apply;
+  BatchService(
+    NvapiService nvapi,
+    RemoveExclusionService remove,
+    ManagedRulesRepository repo, [
+    ApplyExclusionService? apply,
+  ]) : _apply = apply ?? ApplyExclusionService(nvapi, repo);
 
-  BatchService(this._nvapi, this._removeService, this._repo);
+  Future<BatchResult> batchEnable(List<ManagedRule> rules) => _run(rules, true);
+  Future<BatchResult> batchDisable(List<ManagedRule> rules) =>
+      _run(rules, false);
 
-  Future<BatchResult> batchEnable(List<ManagedRule> rules) async {
-    if (rules.isEmpty) {
-      return const BatchResult(total: 0, succeeded: 0, failed: 0);
-    }
+  Future<BatchResult> repair(List<ManagedRule> rules) => _run(rules, null);
 
-    var succeeded = 0;
-    var failed = 0;
-    final errors = <String>[];
-    final errorsByExePath = <String, String>{};
-
+  Future<BatchResult> _run(List<ManagedRule> rules, bool? enable) async {
+    final errors = <String, String>{};
+    final completed = <String>{};
     for (final rule in rules) {
-      try {
-        final response = await _nvapi.applyExclusion(rule.exePath);
-        final ok = (response?['success'] as bool?) ?? false;
-        if (!ok) {
-          final msg = (response?['error'] as String?) ?? 'unknown failure';
-          failed++;
-          errors.add('${rule.exeName}: $msg');
-          errorsByExePath[rule.exePath] = msg;
-          continue;
+      if (completed.contains(rule.exePath)) continue;
+      final result = await _apply.apply(
+        rule.exePath,
+        preFetchedExisting: rule,
+        intentKind: enable == null
+            ? rule.intentKind
+            : enable
+            ? RuleIntent.explicit
+            : RuleIntent.restoreDefault,
+        value: enable == null ? rule.intendedValue : 0x10000000,
+        preserveSharedIntent: enable == null,
+        operationLabel: enable == null
+            ? 'repair saved intent'
+            : enable
+            ? 'enable exclusion'
+            : 'restore default',
+      );
+      final paths = {rule.exePath, ...result.affectedPaths};
+      for (final affected in rules.where((r) => paths.contains(r.exePath))) {
+        completed.add(affected.exePath);
+        if (!result.success) {
+          errors[affected.exePath] = result.errorMessage ?? 'Unknown failure';
         }
-
-        // applyExclusion may have created a profile or re-attached the
-        // app on its own; capture whatever metadata it hands back so the
-        // local row stays in lockstep with the driver.
-        final now = DateTime.now();
-        final updated = rule.copyWith(
-          intendedValue: AppConstants.captureDisableValue,
-          profileWasCreated: (response?['profileWasCreated'] as bool?) ??
-              rule.profileWasCreated,
-          profileWasPredefined: (response?['profileWasPredefined'] as bool?) ??
-              rule.profileWasPredefined,
-          updatedAt: now,
-        );
-        if (updated.id != null) {
-          await _repo.updateRule(updated);
-        } else {
-          await _repo.insertRule(updated);
-        }
-        succeeded++;
-      } on NvapiException catch (e) {
-        failed++;
-        errors.add('${rule.exeName}: NVAPI ${e.message}');
-        errorsByExePath[rule.exePath] = 'NVAPI ${e.message}';
-      } catch (e) {
-        failed++;
-        errors.add('${rule.exeName}: $e');
-        errorsByExePath[rule.exePath] = '$e';
       }
     }
-
     return BatchResult(
       total: rules.length,
-      succeeded: succeeded,
-      failed: failed,
-      errors: errors,
-      errorsByExePath: errorsByExePath,
-    );
-  }
-
-  Future<BatchResult> batchDisable(List<ManagedRule> rules) async {
-    if (rules.isEmpty) {
-      return const BatchResult(total: 0, succeeded: 0, failed: 0);
-    }
-
-    var succeeded = 0;
-    var failed = 0;
-    final errors = <String>[];
-    final errorsByExePath = <String, String>{};
-
-    for (final rule in rules) {
-      try {
-        final result = await _removeService.restoreDefault(rule);
-        if (result.success) {
-          succeeded++;
-        } else {
-          final msg = result.errorMessage ?? 'unknown failure';
-          failed++;
-          errors.add('${rule.exeName}: $msg');
-          errorsByExePath[rule.exePath] = msg;
-        }
-      } catch (e) {
-        failed++;
-        errors.add('${rule.exeName}: $e');
-        errorsByExePath[rule.exePath] = '$e';
-      }
-    }
-
-    return BatchResult(
-      total: rules.length,
-      succeeded: succeeded,
-      failed: failed,
-      errors: errors,
-      errorsByExePath: errorsByExePath,
+      succeeded: rules.length - errors.length,
+      failed: errors.length,
+      errorsByExePath: errors,
+      errors: errors.entries.map((e) => '${e.key}: ${e.value}').toList(),
     );
   }
 }

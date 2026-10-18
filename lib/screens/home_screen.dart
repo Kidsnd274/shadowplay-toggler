@@ -1,16 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../constants/app_constants.dart';
 import '../models/nvapi_state.dart';
 import '../providers/database_provider.dart';
 import '../providers/detected_rules_provider.dart';
+import '../providers/nvidia_defaults_provider.dart';
 import '../providers/nvapi_provider.dart';
 import '../providers/profile_exclusion_state_provider.dart';
 import '../providers/reconciliation_provider.dart';
 import '../providers/scan_provider.dart';
-import '../providers/settings_provider.dart';
-import '../services/log_buffer.dart';
 import '../services/notification_service.dart';
 import '../widgets/add_program_dialog.dart';
 import '../widgets/app_toolbar.dart';
@@ -31,7 +29,6 @@ class HomeScreen extends ConsumerStatefulWidget {
 
 class _HomeScreenState extends ConsumerState<HomeScreen> {
   bool _reconciliationStarted = false;
-  bool _autoScanTriggered = false;
 
   @override
   void initState() {
@@ -95,25 +92,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         return;
       }
 
-      // Hydrate the live-state map from the reconciliation scan so the
-      // status dot, toggle, and badge all reflect what's actually on
-      // the driver right now — not whatever the local DB last
-      // recorded.
-      ref
-          .read(profileExclusionStateProvider.notifier)
-          .setAll({
-        for (final entry in result.managedExeLiveValues.entries)
-          entry.key: entry.value == null
-              ? null
-              : entry.value == AppConstants.captureDisableValue,
-      });
-
-      // Surface the scan's detected rules into the Detected tab so the
-      // user has a one-click path to adopt them (useful right after a
-      // local-DB loss).
-      ref
-          .read(detectedRulesProvider.notifier)
-          .setRules(result.detectedExternalRules);
+      final scan = result.scan;
+      if (scan != null) {
+        ref.read(lastScanResultProvider.notifier).state = scan;
+        ref.read(profileExclusionStateProvider.notifier).hydrateFromScan(scan);
+        ref.read(detectedRulesProvider.notifier).setRules(scan.detectedRules);
+        ref.read(nvidiaDefaultsProvider.notifier).setRules(scan.nvidiaDefaults);
+        ref.read(lastScanAtProvider.notifier).state = DateTime.now();
+      }
 
       if (!result.drsResetDetected && result.detectedExternalRules.isNotEmpty) {
         NotificationService.showInfo(
@@ -127,45 +113,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         ref.read(isReconcilingProvider.notifier).state = false;
       }
     }
-
-    await _maybeAutoScanOnLaunch();
-  }
-
-  /// If the user has enabled "Auto-scan on launch", run a full scan once
-  /// reconciliation has settled. Guarded by [_autoScanTriggered] so we
-  /// never fire this twice per session — even if reconciliation is rerun.
-  Future<void> _maybeAutoScanOnLaunch() async {
-    if (_autoScanTriggered) return;
-    _autoScanTriggered = true;
-
-    // The old path was `catchError((_) => false)` which silently
-    // treated any DB failure as "toggle off". That hid real bugs —
-    // e.g. the app_state table being unreachable — by pretending
-    // auto-scan wasn't configured. Log the actual cause so it shows
-    // up in the Logs screen even though we still don't bubble it to
-    // a snackbar (which would be noisy on a first-frame error).
-    // Plan F-34.
-    bool enabled;
-    try {
-      enabled = await ref.read(autoScanOnLaunchProvider.future);
-    } catch (e, st) {
-      LogBuffer.instance.add(
-        LogLevel.warn,
-        'Auto-scan toggle read failed; skipping auto-scan: $e',
-      );
-      LogBuffer.instance.addBlock(LogLevel.warn, st.toString());
-      return;
-    }
-    if (!enabled) return;
-    if (!mounted) return;
-    if (!_assertNvapiReady()) return;
-    await runScan(context, ref);
   }
 
   void _onSettings() {
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const SettingsScreen()),
-    );
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
   }
 
   bool _assertNvapiReady() {
@@ -233,8 +186,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     // matches user expectation for app-level hotkeys.
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
-        const SingleActivator(LogicalKeyboardKey.keyS,
-            control: true, shift: true): _onScanProfiles,
+        const SingleActivator(
+          LogicalKeyboardKey.keyS,
+          control: true,
+          shift: true,
+        ): _onScanProfiles,
         const SingleActivator(LogicalKeyboardKey.keyN, control: true):
             _onAddProgram,
         const SingleActivator(LogicalKeyboardKey.keyB, control: true):
@@ -295,14 +251,18 @@ class _NvapiBanner extends StatelessWidget {
       color: theme.colorScheme.error.withValues(alpha: 0.15),
       child: Row(
         children: [
-          Icon(Icons.warning_amber_rounded,
-              size: 18, color: theme.colorScheme.error),
+          Icon(
+            Icons.warning_amber_rounded,
+            size: 18,
+            color: theme.colorScheme.error,
+          ),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
               'NVAPI Error: $message',
-              style: theme.textTheme.bodySmall
-                  ?.copyWith(color: theme.colorScheme.error),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.error,
+              ),
             ),
           ),
         ],

@@ -44,8 +44,9 @@ class DetectedRulesTab extends ConsumerWidget {
                 sourceBadge: RuleSourceBadge.external,
                 statusColor: const Color(0xFFFFB74D),
                 statusTooltip: 'External profile — source unknown',
-                trailingWidget: Row(
-                  mainAxisSize: MainAxisSize.min,
+                trailingWidget: Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
                   children: [
                     AdoptInlineButton(rule: rule),
                     const SizedBox(width: 6),

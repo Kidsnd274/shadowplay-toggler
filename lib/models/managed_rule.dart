@@ -1,3 +1,5 @@
+import 'rule_intent.dart';
+
 class ManagedRule {
   final int? id;
   final String exePath;
@@ -6,6 +8,8 @@ class ManagedRule {
   final bool profileWasPredefined;
   final bool profileWasCreated;
   final int intendedValue;
+  final RuleIntent intentKind;
+  final String? attachmentPath;
   final int? previousValue;
   final String? driverVersion;
   final DateTime createdAt;
@@ -19,6 +23,8 @@ class ManagedRule {
     required this.profileWasPredefined,
     required this.profileWasCreated,
     required this.intendedValue,
+    this.intentKind = RuleIntent.explicit,
+    this.attachmentPath,
     this.previousValue,
     this.driverVersion,
     required this.createdAt,
@@ -34,6 +40,8 @@ class ManagedRule {
       profileWasPredefined: (map['profile_was_predefined'] as int) == 1,
       profileWasCreated: (map['profile_was_created'] as int) == 1,
       intendedValue: map['intended_value'] as int,
+      intentKind: parseRuleIntent(map['intent_kind'] as String?),
+      attachmentPath: map['attachment_path'] as String?,
       previousValue: map['previous_value'] as int?,
       driverVersion: map['driver_version'] as String?,
       createdAt: DateTime.parse(map['created_at'] as String),
@@ -50,6 +58,8 @@ class ManagedRule {
       'profile_was_predefined': profileWasPredefined ? 1 : 0,
       'profile_was_created': profileWasCreated ? 1 : 0,
       'intended_value': intendedValue,
+      'intent_kind': intentKind.name,
+      'attachment_path': attachmentPath,
       'previous_value': previousValue,
       'driver_version': driverVersion,
       'created_at': createdAt.toIso8601String(),
@@ -73,6 +83,8 @@ class ManagedRule {
     bool? profileWasPredefined,
     bool? profileWasCreated,
     int? intendedValue,
+    RuleIntent? intentKind,
+    String? attachmentPath,
     int? previousValue,
     String? driverVersion,
     DateTime? createdAt,
@@ -86,6 +98,8 @@ class ManagedRule {
       profileWasPredefined: profileWasPredefined ?? this.profileWasPredefined,
       profileWasCreated: profileWasCreated ?? this.profileWasCreated,
       intendedValue: intendedValue ?? this.intendedValue,
+      intentKind: intentKind ?? this.intentKind,
+      attachmentPath: attachmentPath ?? this.attachmentPath,
       previousValue: previousValue ?? this.previousValue,
       driverVersion: driverVersion ?? this.driverVersion,
       createdAt: createdAt ?? this.createdAt,
@@ -104,6 +118,7 @@ class ManagedRule {
   int get hashCode => exePath.hashCode;
 
   @override
-  String toString() => 'ManagedRule(id: $id, exe: $exeName, '
+  String toString() =>
+      'ManagedRule(id: $id, exe: $exeName, '
       'profile: $profileName, value: 0x${intendedValue.toRadixString(16)})';
 }

@@ -1,17 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../models/app_exception.dart';
 import '../widgets/app_snackbar.dart';
 import '../widgets/error_dialog.dart';
 
-/// Centralised entry point for user-facing notifications. Backed by a
-/// single process-wide [GlobalKey<ScaffoldMessengerState>] so any layer
-/// (services, providers, background isolates via a thin UI shim) can show
-/// snackbars without threading a [BuildContext] all the way through.
-///
-/// The key is installed on [MaterialApp.scaffoldMessengerKey] in
-/// `app.dart`; if no key is wired up yet, methods fall back to using the
-/// supplied [BuildContext].
+/// Queued, dismissible notifications rendered in measured application layout.
+/// Error details use the application's navigator overlay context.
 class NotificationService {
   NotificationService._();
 
@@ -21,16 +17,31 @@ class NotificationService {
   static final GlobalKey<ScaffoldMessengerState> messengerKey =
       GlobalKey<ScaffoldMessengerState>();
 
-  static ScaffoldMessengerState? _messenger(BuildContext? context) {
-    final state = messengerKey.currentState;
-    if (state != null) return state;
-    if (context == null) return null;
-    return ScaffoldMessenger.maybeOf(context);
+  static final navigatorKey = GlobalKey<NavigatorState>();
+  static final current = ValueNotifier<AppNotice?>(null);
+  static final List<AppNotice> _queue = [];
+  static Timer? _timer;
+
+  static void dismiss() {
+    _timer?.cancel();
+    current.value = _queue.isEmpty ? null : _queue.removeAt(0);
+    _armTimer();
+  }
+
+  static void _armTimer() {
+    _timer?.cancel();
+    final notice = current.value;
+    if (notice == null ||
+        notice.onAction != null ||
+        notice.severity == AppNotificationSeverity.error) {
+      return;
+    }
+    _timer = Timer(const Duration(seconds: 6), dismiss);
   }
 
   static BuildContext? _context(BuildContext? context) {
-    final state = messengerKey.currentState;
-    if (state != null && state.context.mounted) return state.context;
+    final overlay = navigatorKey.currentState?.overlay;
+    if (overlay != null && overlay.context.mounted) return overlay.context;
     return context;
   }
 
@@ -40,31 +51,18 @@ class NotificationService {
     required AppNotificationSeverity severity,
     String? actionLabel,
     VoidCallback? onAction,
-    Duration? duration,
   }) {
-    final messenger = _messenger(context);
-    final ctx = _context(context);
-    if (messenger == null || ctx == null) return;
-
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(
-      AppSnackbar.build(
-        ctx,
-        message: message,
-        severity: severity,
-        actionLabel: actionLabel,
-        onAction: onAction,
-        duration: duration,
-      ),
-    );
+    final notice = AppNotice(message, severity, actionLabel, onAction);
+    if (current.value == null) {
+      current.value = notice;
+      _armTimer();
+    } else {
+      _queue.add(notice);
+    }
   }
 
   static void showSuccess(String message, {BuildContext? context}) {
-    _show(
-      context,
-      message: message,
-      severity: AppNotificationSeverity.success,
-    );
+    _show(context, message: message, severity: AppNotificationSeverity.success);
   }
 
   static void showError(
@@ -79,7 +77,8 @@ class NotificationService {
       message: message,
       severity: AppNotificationSeverity.error,
       actionLabel: actionLabel ?? (details != null ? 'Details' : null),
-      onAction: onAction ??
+      onAction:
+          onAction ??
           (details != null
               ? () {
                   final ctx = _context(context);
@@ -96,11 +95,7 @@ class NotificationService {
   }
 
   static void showWarning(String message, {BuildContext? context}) {
-    _show(
-      context,
-      message: message,
-      severity: AppNotificationSeverity.warning,
-    );
+    _show(context, message: message, severity: AppNotificationSeverity.warning);
   }
 
   static void showInfo(
@@ -121,10 +116,28 @@ class NotificationService {
   /// Convenience: show a short info toast telling the user to restart the
   /// target executable so the capture-exclusion change takes effect.
   static void showRestartTargetHint(String exeName, {BuildContext? context}) {
-    showInfo(
-      'Restart $exeName for changes to take effect.',
-      context: context,
-    );
+    final previous = _queue.isNotEmpty ? _queue.removeLast() : current.value;
+    final message = 'Restart $exeName for changes to take effect.';
+    if (previous != null &&
+        previous.severity == AppNotificationSeverity.success) {
+      final combined = AppNotice(
+        '${previous.message} $message',
+        previous.severity,
+        previous.actionLabel,
+        previous.onAction,
+      );
+      if (_queue.isEmpty && identical(current.value, previous)) {
+        current.value = combined;
+        _armTimer();
+      } else {
+        _queue.add(combined);
+      }
+    } else {
+      if (previous != null && !identical(previous, current.value)) {
+        _queue.add(previous);
+      }
+      showInfo(message, context: context);
+    }
   }
 
   /// Show a user-friendly error message sourced from an [AppException].
@@ -138,17 +151,53 @@ class NotificationService {
     if (asDialog) {
       final ctx = _context(context);
       if (ctx == null) return;
-      await ErrorDialog.showForException(
-        ctx,
-        error,
-        title: title,
-      );
+      await ErrorDialog.showForException(ctx, error, title: title);
       return;
     }
-    showError(
-      error.message,
-      context: context,
-      details: error.technicalDetails,
-    );
+    showError(error.message, context: context, details: error.technicalDetails);
   }
+}
+
+class AppNotice {
+  final String message;
+  final AppNotificationSeverity severity;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+  const AppNotice(this.message, this.severity, this.actionLabel, this.onAction);
+}
+
+/// The notification participates in layout, so it cannot obscure a list row.
+class NotificationArea extends StatelessWidget {
+  const NotificationArea({super.key});
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<AppNotice?>(
+    valueListenable: NotificationService.current,
+    builder: (context, notice, _) {
+      if (notice == null) return const SizedBox.shrink();
+      return ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.3,
+        ),
+        child: SingleChildScrollView(
+          child: MaterialBanner(
+            content: Semantics(liveRegion: true, child: Text(notice.message)),
+            backgroundColor: notice.severity == AppNotificationSeverity.error
+                ? Theme.of(context).colorScheme.errorContainer
+                : Theme.of(context).colorScheme.surfaceContainerHighest,
+            actions: [
+              if (notice.onAction != null)
+                TextButton(
+                  onPressed: notice.onAction,
+                  child: Text(notice.actionLabel ?? 'Details'),
+                ),
+              TextButton(
+                onPressed: NotificationService.dismiss,
+                child: const Text('Dismiss'),
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
 }

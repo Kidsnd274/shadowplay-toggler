@@ -1,3 +1,4 @@
+import '../providers/scan_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/exclusion_rule.dart';
@@ -21,15 +22,23 @@ class ManagedRulesTab extends ConsumerWidget {
     final multiSelect = ref.watch(multiSelectModeProvider);
     final selectedIds = ref.watch(selectedRuleIdsProvider);
     final exclusionStates = ref.watch(profileExclusionStateProvider);
+    final scan = ref.watch(lastScanResultProvider);
 
     return rulesAsync.when(
       loading: () => const Center(child: CircularProgressIndicator()),
       error: (err, _) => _ErrorState(message: err.toString()),
       data: (rules) {
         if (rules.isEmpty) {
-          return query.trim().isEmpty
-              ? const _EmptyState()
-              : _NoMatchState(query: query);
+          return Column(
+            children: [
+              const BatchActionBar(),
+              Expanded(
+                child: query.trim().isEmpty
+                    ? const _EmptyState()
+                    : _NoMatchState(query: query),
+              ),
+            ],
+          );
         }
 
         final list = ListView.builder(
@@ -42,6 +51,20 @@ class ManagedRulesTab extends ConsumerWidget {
             final ruleId = managed.id;
             return RuleListTile(
               rule: exclusion,
+              trailingHint:
+                  scan?.unknownManagedPaths.contains(managed.exePath) == true
+                  ? 'Review saved intent / verification'
+                  : scan?.orphanedManagedRules.any(
+                          (r) => r.exePath == managed.exePath,
+                        ) ==
+                        true
+                  ? 'Driver attachment missing - still managed'
+                  : scan?.driftedManagedRules.any(
+                          (r) => r.exePath == managed.exePath,
+                        ) ==
+                        true
+                  ? 'Differs from saved intent'
+                  : null,
               sourceBadge: RuleSourceBadge.managed,
               statusColor: status.color,
               statusTooltip: status.tooltip,
@@ -57,7 +80,6 @@ class ManagedRulesTab extends ConsumerWidget {
           },
         );
 
-        if (!multiSelect) return list;
         return Column(
           children: [
             const BatchActionBar(),
@@ -81,8 +103,9 @@ class ManagedRulesTab extends ConsumerWidget {
 
   void _enterMultiSelect(WidgetRef ref, int? initialId) {
     ref.read(multiSelectModeProvider.notifier).state = true;
-    ref.read(selectedRuleIdsProvider.notifier).state =
-        initialId == null ? const {} : {initialId};
+    ref.read(selectedRuleIdsProvider.notifier).state = initialId == null
+        ? const {}
+        : {initialId};
   }
 
   /// Map the live exclusion state into a status dot. We only have two
@@ -102,7 +125,7 @@ class ManagedRulesTab extends ConsumerWidget {
     if (excluded == false) {
       return const _RuleStatus(
         color: neutralCleared,
-        tooltip: 'Watched — exclusion is cleared',
+        tooltip: 'Effective value does not match the capture exclusion preset',
       );
     }
     return const _RuleStatus(
@@ -187,16 +210,9 @@ class _ErrorState extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              Icons.error_outline,
-              size: 32,
-              color: theme.colorScheme.error,
-            ),
+            Icon(Icons.error_outline, size: 32, color: theme.colorScheme.error),
             const SizedBox(height: 8),
-            Text(
-              'Failed to load profiles',
-              style: theme.textTheme.titleSmall,
-            ),
+            Text('Failed to load profiles', style: theme.textTheme.titleSmall),
             const SizedBox(height: 4),
             Text(
               message,

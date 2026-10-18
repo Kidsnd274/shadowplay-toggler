@@ -16,10 +16,16 @@ class ShadowPlayTogglerApp extends StatelessWidget {
       theme: AppTheme.darkTheme,
       darkTheme: AppTheme.darkTheme,
       themeMode: ThemeMode.dark,
+      navigatorKey: NotificationService.navigatorKey,
       scaffoldMessengerKey: NotificationService.messengerKey,
       builder: (context, child) {
         return ErrorBoundary(
-          child: child ?? const SizedBox.shrink(),
+          child: Column(
+            children: [
+              const NotificationArea(),
+              Expanded(child: child ?? const SizedBox.shrink()),
+            ],
+          ),
         );
       },
       home: const HomeScreen(),

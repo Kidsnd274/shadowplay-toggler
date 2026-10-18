@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import '../constants/app_constants.dart';
 import '../models/exclusion_rule.dart';
+import '../models/attachment_identity.dart';
+import '../models/rule_intent.dart';
 import '../models/managed_rule.dart';
 import '../models/scan_result.dart';
 import 'managed_rules_repository.dart';
@@ -40,9 +42,7 @@ class ScanService {
   /// reconciliation pass see the same managed-rule set — a user clicking
   /// Unadopt mid-reconciliation would otherwise leave the two halves
   /// disagreeing about what's managed (F-06).
-  Future<ScanResult> scanProfiles({
-    List<ManagedRule>? managedSnapshot,
-  }) {
+  Future<ScanResult> scanProfiles({List<ManagedRule>? managedSnapshot}) {
     final inflight = _inflight;
     if (inflight != null) return inflight;
 
@@ -76,9 +76,7 @@ class ScanService {
     } on FormatException catch (e) {
       return ScanResult.error('Scan returned malformed JSON: ${e.message}');
     } on TypeError catch (e) {
-      return ScanResult.error(
-        'Scan returned JSON with unexpected shape: $e',
-      );
+      return ScanResult.error('Scan returned JSON with unexpected shape: $e');
     }
 
     final error = doc['error'] as String?;
@@ -106,16 +104,25 @@ class ScanService {
         .toList(growable: false);
 
     final managedRules = managedSnapshot ?? await _repo.getAllRules();
-    final classification =
-        _classify(scanned: rawRules, managed: managedRules);
+    final classification = _classify(
+      scanned: rawRules,
+      managed: managedRules,
+      complete: warnings.isEmpty && doc['complete'] != false,
+    );
 
     return ScanResult(
+      observations: rawRules,
+      managedObservations: classification.observations,
+      unknownManagedPaths: classification.unknown,
+      complete: warnings.isEmpty && doc['complete'] != false,
+      driverVersion: doc['driverVersion'] as String?,
       detectedRules: classification.detected,
       nvidiaDefaults: classification.defaults,
       driftedManagedRules: classification.drifted,
       orphanedManagedRules: classification.orphans,
-      baseProfileRule:
-          baseRule?.toExclusionRule(source: ExclusionSource.inherited),
+      baseProfileRule: baseRule?.toExclusionRule(
+        source: ExclusionSource.inherited,
+      ),
       managedExeLiveValues: classification.managedLiveValues,
       totalProfilesScanned: profilesScanned,
       totalSettingsFound: settingsFound,
@@ -127,156 +134,111 @@ class ScanService {
   _ClassificationBuckets _classify({
     required List<ScannedRule> scanned,
     required List<ManagedRule> managed,
+    required bool complete,
   }) {
-    // Key by (lowercased exePath, profileName) for matching. NVAPI exe paths
-    // are case-insensitive on Windows, which is what we are dealing with.
-    final managedByKey = <String, ManagedRule>{};
-    // Secondary index by (basename, profileName). NVIDIA's predefined
-    // profiles often ship with a bare basename attachment (e.g. the
-    // "Fear The Night" profile has `moonlight.exe` attached). When the
-    // user later runs Add Program with the full path
-    // `L:\Apps\Moonlight\moonlight.exe`, `bridge_apply_exclusion`'s
-    // `FindApplicationByName` matches the bare entry and reuses that
-    // profile, so the *driver* keeps just one app row (bare name) but
-    // our local DB stores the full path. The scan then comes back with
-    // `appExePath = "moonlight.exe"`, which never matches the
-    // full-path managed key — without this fallback the rule slides
-    // into the orphan bucket and the UI flips to "Inactive" even
-    // though the exclusion is correctly applied at the driver level
-    // (plan F-49 / user-reported "Scan Profiles flips Excluded back to
-    // Disabled").
-    final managedByBasenameKey = <String, ManagedRule>{};
-    for (final rule in managed) {
-      managedByKey[_key(rule.exePath, rule.profileName)] = rule;
-      managedByBasenameKey[_basenameKey(rule.exePath, rule.profileName)] =
-          rule;
-    }
-
     final detected = <ExclusionRule>[];
     final defaults = <ExclusionRule>[];
     final drifted = <ExclusionRule>[];
-    final seenManagedKeys = <String>{};
-    final managedLiveValues = <String, int?>{};
-
-    void recordLiveForManaged(ManagedRule match, ScannedRule s) {
-      managedLiveValues[match.exePath] = s.currentValue;
-      if (match.intendedValue != s.currentValue) {
-        drifted.add(ExclusionRule(
-          exePath: match.exePath,
-          exeName: match.exeName,
-          profileName: match.profileName,
-          isManaged: true,
-          isPredefined: match.profileWasPredefined,
-          currentValue: s.currentValue,
-          previousValue: match.intendedValue,
-          source: ExclusionSource.managed,
-          createdAt: match.createdAt,
-          updatedAt: match.updatedAt,
-        ));
+    final orphans = <ExclusionRule>[];
+    final values = <String, int?>{};
+    final observations = <String, ScannedRule>{};
+    final unknown = <String>{};
+    final owned = <ScannedRule>{};
+    for (final rule in managed) {
+      final path = normalizeWindowsPath(rule.exePath);
+      var matches = scanned
+          .where(
+            (s) =>
+                s.appExePath.isNotEmpty &&
+                normalizeWindowsPath(s.appExePath) == path,
+          )
+          .toList();
+      if (matches.isEmpty) {
+        matches = scanned
+            .where(
+              (s) =>
+                  isBareAttachment(s.appExePath) &&
+                  s.appExePath.isNotEmpty &&
+                  attachmentBasename(s.appExePath) ==
+                      attachmentBasename(rule.exePath),
+            )
+            .toList();
+      }
+      if (matches.length != 1) {
+        values[rule.exePath] = null;
+        if (!complete || matches.length > 1) {
+          unknown.add(rule.exePath);
+        } else {
+          orphans.add(ExclusionRule.fromManagedRule(rule));
+        }
+        continue;
+      }
+      final observation = matches.single;
+      owned.add(observation);
+      owned.addAll(
+        scanned.where(
+          (s) =>
+              s.profileName == observation.profileName &&
+              isBareAttachment(s.appExePath) &&
+              attachmentBasename(s.appExePath) ==
+                  attachmentBasename(rule.exePath),
+        ),
+      );
+      observations[rule.exePath] = observation;
+      if (!observation.readSucceeded) {
+        values[rule.exePath] = null;
+        unknown.add(rule.exePath);
+        continue;
+      }
+      values[rule.exePath] = observation.currentValue;
+      final matchesIntent = rule.intentKind == RuleIntent.restoreDefault
+          ? observation.overrideCleared
+          : observation.settingPresent &&
+                rule.intendedValue == observation.currentValue;
+      // Legacy zero could mean either explicit zero or restore default.
+      if (rule.intentKind == RuleIntent.legacy) {
+        unknown.add(rule.exePath);
+      } else if (!matchesIntent) {
+        // Driver attachments may be bare names; keep the managed path as key.
+        drifted.add(
+          ExclusionRule(
+            exePath: rule.exePath,
+            exeName: rule.exeName,
+            profileName: observation.profileName,
+            isManaged: true,
+            isPredefined: observation.profileIsPredefined,
+            currentValue: observation.currentValue,
+            previousValue: rule.intendedValue,
+            source: ExclusionSource.managed,
+          ),
+        );
       }
     }
-
     for (final s in scanned) {
-      if (s.appExePath.isEmpty) {
-        // Profile has the setting but no attached apps. Treat as an NVIDIA
-        // default if the value is predefined, otherwise a profile-level
-        // external rule. Either way, no exe to tie to the managed DB.
-        if (s.isCurrentPredefined) {
-          defaults.add(s.toExclusionRule(source: ExclusionSource.nvidiaDefault));
-        } else {
-          detected.add(s.toExclusionRule(source: ExclusionSource.external));
-        }
-        continue;
-      }
-
-      final key = _key(s.appExePath, s.profileName);
-      final match = managedByKey[key];
-      if (match != null) {
-        seenManagedKeys.add(key);
-        recordLiveForManaged(match, s);
-        // In-sync managed rules are not placed in any scan bucket; the
-        // Managed tab renders them from the local DB.
-        continue;
-      }
-
-      // No exact-path match. Try the basename fallback: a bare-name
-      // driver row that lines up with a full-path managed row under
-      // the same profile. We must hydrate the managed rule's live
-      // value here too, otherwise it lands in the orphan loop with a
-      // null live value and the UI renders it as Inactive.
-      final basenameMatch =
-          managedByBasenameKey[_basenameKey(s.appExePath, s.profileName)];
-      if (basenameMatch != null) {
-        final managedKey =
-            _key(basenameMatch.exePath, basenameMatch.profileName);
-        if (seenManagedKeys.add(managedKey)) {
-          // First time we resolve this managed rule. Subsequent bare
-          // and full-path duplicates under the same profile carry the
-          // same `currentValue` (it's a profile-level setting), so we
-          // can safely skip them.
-          recordLiveForManaged(basenameMatch, s);
-        }
-        continue;
-      }
-
+      if (owned.contains(s) || !s.settingPresent || !s.readSucceeded) continue;
       if (s.isCurrentPredefined) {
         defaults.add(s.toExclusionRule(source: ExclusionSource.nvidiaDefault));
       } else {
         detected.add(s.toExclusionRule(source: ExclusionSource.external));
       }
     }
-
-    // Orphans: managed rows with no matching scanned rule.
-    final orphans = <ExclusionRule>[];
-    for (final entry in managedByKey.entries) {
-      if (seenManagedKeys.contains(entry.key)) continue;
-      final rule = entry.value;
-      managedLiveValues[rule.exePath] = null;
-      orphans.add(ExclusionRule(
-        exePath: rule.exePath,
-        exeName: rule.exeName,
-        profileName: rule.profileName,
-        isManaged: true,
-        isPredefined: rule.profileWasPredefined,
-        currentValue: rule.intendedValue,
-        source: ExclusionSource.managed,
-        createdAt: rule.createdAt,
-        updatedAt: rule.updatedAt,
-      ));
-    }
-
-    // Stable alphabetical order by exe name, then by profile name. The
-    // UI relies on this so toggling state never reorders the list.
     detected.sort(_byExeThenProfile);
     defaults.sort(_byExeThenProfile);
     drifted.sort(_byExeThenProfile);
     orphans.sort(_byExeThenProfile);
-
     return _ClassificationBuckets(
       detected: detected,
       defaults: defaults,
       drifted: drifted,
       orphans: orphans,
-      managedLiveValues: managedLiveValues,
+      managedLiveValues: values,
+      observations: observations,
+      unknown: unknown,
     );
   }
 
-  String _key(String exePath, String profileName) =>
-      '${exePath.toLowerCase()}|$profileName';
-
-  /// Strips the directory portion off `exePath` and lowercases for
-  /// case-insensitive matching against another rule on the same profile.
-  String _basenameKey(String exePath, String profileName) {
-    final cleaned = exePath.replaceAll('\\', '/');
-    final slash = cleaned.lastIndexOf('/');
-    final basename =
-        slash == -1 ? cleaned : cleaned.substring(slash + 1);
-    return '${basename.toLowerCase()}|$profileName';
-  }
-
   int _byExeThenProfile(ExclusionRule a, ExclusionRule b) {
-    final byName =
-        a.exeName.toLowerCase().compareTo(b.exeName.toLowerCase());
+    final byName = a.exeName.toLowerCase().compareTo(b.exeName.toLowerCase());
     if (byName != 0) return byName;
     return a.profileName.toLowerCase().compareTo(b.profileName.toLowerCase());
   }
@@ -286,6 +248,8 @@ class ScanService {
 }
 
 class _ClassificationBuckets {
+  final Map<String, ScannedRule> observations;
+  final Set<String> unknown;
   final List<ExclusionRule> detected;
   final List<ExclusionRule> defaults;
   final List<ExclusionRule> drifted;
@@ -293,6 +257,8 @@ class _ClassificationBuckets {
   final Map<String, int?> managedLiveValues;
 
   const _ClassificationBuckets({
+    required this.observations,
+    required this.unknown,
     required this.detected,
     required this.defaults,
     required this.drifted,

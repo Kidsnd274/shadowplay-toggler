@@ -401,8 +401,10 @@ const char* bridge_find_application(const char* appName) {
         g_session, wideAppName, &hProfile, &app);
     bridge_log("  NvAPI_DRS_FindApplicationByName -> %d", static_cast<int>(status));
 
-    if (status != NVAPI_OK)
+    if (status == NVAPI_EXECUTABLE_NOT_FOUND || status == NVAPI_PROFILE_NOT_FOUND)
         return alloc_json("{\"found\":false}");
+    if (status != NVAPI_OK)
+        return alloc_json(build_error_json("application lookup failed", static_cast<int>(status)));
 
     // Surface a GetProfileInfo failure instead of silently returning
     // garbage for the profile fields. The old code ignored the status
@@ -415,7 +417,7 @@ const char* bridge_find_application(const char* appName) {
         NvAPI_DRS_GetProfileInfo(g_session, hProfile, &profileInfo);
     bridge_log("  GetProfileInfo -> %d", static_cast<int>(infoStatus));
     if (infoStatus != NVAPI_OK)
-        return alloc_json("{\"found\":false}");
+        return alloc_json(build_error_json("profile info failed", static_cast<int>(infoStatus)));
 
     std::string aName  = escape_json_string(nvu16_to_utf8(app.appName));
     std::string pName  = escape_json_string(nvu16_to_utf8(profileInfo.profileName));
@@ -581,6 +583,10 @@ static constexpr unsigned int SETTING_CAPTURE_EXCLUSION = 0x809D5F60;
 static constexpr unsigned int VALUE_EXCLUSION_ENABLED   = 0x10000000;
 
 const char* bridge_apply_exclusion(const char* appName) {
+    return bridge_apply_dword(appName, VALUE_EXCLUSION_ENABLED);
+}
+
+const char* bridge_apply_dword(const char* appName, unsigned int value) {
     bridge_log("bridge_apply_exclusion(\"%s\")", appName ? appName : "(null)");
     if (!g_session || !appName)
         return alloc_json("{\"success\":false,\"error\":\"invalid args\"}");
@@ -610,6 +616,8 @@ const char* bridge_apply_exclusion(const char* appName) {
     bool created = false;
     bool alreadyAttached = (status == NVAPI_OK);
 
+    if (!alreadyAttached && status != NVAPI_EXECUTABLE_NOT_FOUND && status != NVAPI_PROFILE_NOT_FOUND)
+        return alloc_json(build_error_json("application lookup failed", static_cast<int>(status)));
     if (!alreadyAttached) {
         NvAPI_UnicodeString wideProfileName = {};
         utf8_to_nvu16(exeOnly.c_str(), wideProfileName, NVAPI_UNICODE_STRING_MAX);
@@ -639,7 +647,10 @@ const char* bridge_apply_exclusion(const char* appName) {
 
         status = NvAPI_DRS_CreateApplication(g_session, hProfile, &app);
         bridge_log("  CreateApplication -> %d", static_cast<int>(status));
-        if (status != NVAPI_OK && status != NVAPI_EXECUTABLE_ALREADY_IN_USE)
+        if (status == NVAPI_EXECUTABLE_ALREADY_IN_USE) {
+            status = NvAPI_DRS_FindApplicationByName(g_session, wideAppName, &hProfile, &existingApp);
+        }
+        if (status != NVAPI_OK)
             return alloc_json(build_error_json(
                 "failed to add application", static_cast<int>(status)));
     }
@@ -654,6 +665,8 @@ const char* bridge_apply_exclusion(const char* appName) {
         NvAPI_DRS_GetProfileInfo(g_session, hProfile, &profileInfo);
     bridge_log("  GetProfileInfo -> %d", static_cast<int>(infoStatus));
 
+    if (infoStatus != NVAPI_OK)
+        return alloc_json(build_error_json("profile lookup failed", static_cast<int>(infoStatus)));
     std::string realProfileName = exeOnly;
     bool profileWasPredefined = false;
     if (infoStatus == NVAPI_OK) {
@@ -672,11 +685,13 @@ const char* bridge_apply_exclusion(const char* appName) {
         hadPreviousValue = true;
     }
 
+    if (prevStatus != NVAPI_OK && prevStatus != NVAPI_SETTING_NOT_FOUND)
+        return alloc_json(build_error_json("setting lookup failed", static_cast<int>(prevStatus)));
     NVDRS_SETTING setting = {};
     setting.version = NVDRS_SETTING_VER;
     setting.settingId = SETTING_CAPTURE_EXCLUSION;
     setting.settingType = NVDRS_DWORD_TYPE;
-    setting.u32CurrentValue = VALUE_EXCLUSION_ENABLED;
+    setting.u32CurrentValue = value;
 
     status = NvAPI_DRS_SetSetting(g_session, hProfile, &setting);
     bridge_log("  SetSetting(0x%08X) -> %d", SETTING_CAPTURE_EXCLUSION, static_cast<int>(status));
@@ -751,6 +766,8 @@ const char* bridge_clear_exclusion(const char* appName) {
     NvAPI_Status infoStatus2 =
         NvAPI_DRS_GetProfileInfo(g_session, hProfile, &profileInfo);
     bridge_log("  GetProfileInfo -> %d", static_cast<int>(infoStatus2));
+    if (infoStatus2 != NVAPI_OK)
+        return alloc_json(build_error_json("profile info failed", static_cast<int>(infoStatus2)));
     std::string profileName =
         (infoStatus2 == NVAPI_OK) ? nvu16_to_utf8(profileInfo.profileName) : std::string{};
 
@@ -840,7 +857,9 @@ const char* bridge_delete_profile(const char* profileName) {
     NVDRS_PROFILE profileInfo = {};
     profileInfo.version = NVDRS_PROFILE_VER;
     NvAPI_Status infoStatus = NvAPI_DRS_GetProfileInfo(g_session, hProfile, &profileInfo);
-    if (infoStatus == NVAPI_OK && profileInfo.isPredefined) {
+    if (infoStatus != NVAPI_OK)
+        return alloc_json(build_error_json("profile lookup failed", static_cast<int>(infoStatus)));
+    if (profileInfo.isPredefined) {
         return alloc_json(
             "{\"success\":false,\"error\":\"cannot delete NVIDIA-predefined profile\"}");
     }
@@ -878,7 +897,8 @@ static void append_rule_json(std::string& out,
                              unsigned int predefinedValue,
                              bool isCurrentPredefined,
                              bool isPredefinedValid,
-                             NVDRS_SETTING_LOCATION location) {
+                             NVDRS_SETTING_LOCATION location,
+                             bool settingPresent = true, bool readSucceeded = true) {
     char curHex[16], preHex[16];
     _snprintf_s(curHex, sizeof(curHex), _TRUNCATE, "0x%08X", currentValue);
     _snprintf_s(preHex, sizeof(preHex), _TRUNCATE, "0x%08X", predefinedValue);
@@ -891,7 +911,11 @@ static void append_rule_json(std::string& out,
         case NVDRS_DEFAULT_PROFILE_LOCATION: loc = "default_profile"; break;
     }
 
-    out += "{\"profileName\":\"";
+    out += "{\"settingPresent\":";
+    out += settingPresent ? "true" : "false";
+    out += ",\"readSucceeded\":";
+    out += readSucceeded ? "true" : "false";
+    out += ",\"profileName\":\"";
     out += escape_json_string(profileName);
     out += "\",\"profileIsPredefined\":";
     out += profileIsPredefined ? "true" : "false";
@@ -915,6 +939,9 @@ static void append_rule_json(std::string& out,
 const char* bridge_scan_exclusion_rules(unsigned int settingId) {
     bridge_log("bridge_scan_exclusion_rules(0x%08X)", settingId);
     if (!g_session) return alloc_json("{\"error\":\"no session\"}");
+
+    if (NvAPI_DRS_LoadSettings(g_session) != NVAPI_OK)
+        return alloc_json("{\"error\":\"failed to reload driver settings\"}");
 
     LARGE_INTEGER freq = {}, startCounter = {}, endCounter = {};
     QueryPerformanceFrequency(&freq);
@@ -941,7 +968,10 @@ const char* bridge_scan_exclusion_rules(unsigned int settingId) {
     for (NvU32 i = 0; i < profileCount; i++) {
         NvDRSProfileHandle hProfile = 0;
         status = NvAPI_DRS_EnumProfiles(g_session, i, &hProfile);
-        if (status != NVAPI_OK) continue;
+        if (status != NVAPI_OK) {
+            warnings.push_back("EnumProfiles failed at " + std::to_string(i));
+            continue;
+        }
         scannedProfiles++;
 
         NVDRS_PROFILE profileInfo = {};
@@ -957,20 +987,17 @@ const char* bridge_scan_exclusion_rules(unsigned int settingId) {
         NVDRS_SETTING setting = {};
         setting.version = NVDRS_SETTING_VER;
         status = NvAPI_DRS_GetSetting(g_session, hProfile, settingId, &setting);
-        if (status == NVAPI_SETTING_NOT_FOUND) {
-            // Normal path: this profile simply doesn't carry the setting.
-            continue;
-        }
-        if (status != NVAPI_OK) {
+        const bool settingPresent = status == NVAPI_OK;
+        const bool readSucceeded = status == NVAPI_OK || status == NVAPI_SETTING_NOT_FOUND;
+        if (!readSucceeded) {
             // Profile *should* carry the setting but the call failed —
             // surface it so we don't silently under-report.
             std::string pname = nvu16_to_utf8(profileInfo.profileName);
             warnings.push_back(
                 "GetSetting failed on profile \"" + pname +
                 "\" (status " + std::to_string(static_cast<int>(status)) + ")");
-            continue;
         }
-        settingsFound++;
+        if (settingPresent) settingsFound++;
 
         std::string profileName = nvu16_to_utf8(profileInfo.profileName);
         bool profilePredef = profileInfo.isPredefined != 0;
@@ -987,7 +1014,7 @@ const char* bridge_scan_exclusion_rules(unsigned int settingId) {
                              setting.u32PredefinedValue,
                              setting.isCurrentPredefined != 0,
                              setting.isPredefinedValid != 0,
-                             setting.settingLocation);
+                             setting.settingLocation, settingPresent, readSucceeded);
             continue;
         }
 
@@ -1000,7 +1027,10 @@ const char* bridge_scan_exclusion_rules(unsigned int settingId) {
         NvU32 appCount = profileInfo.numOfApps;
         NvAPI_Status enumStatus = NvAPI_DRS_EnumApplications(
             g_session, hProfile, 0, &appCount, apps.data());
-        if (enumStatus != NVAPI_OK) continue;
+        if (enumStatus != NVAPI_OK) {
+            warnings.push_back("EnumApplications failed on " + profileName);
+            continue;
+        }
 
         for (NvU32 a = 0; a < appCount; a++) {
             std::string exePath = nvu16_to_utf8(apps[a].appName);
@@ -1014,7 +1044,7 @@ const char* bridge_scan_exclusion_rules(unsigned int settingId) {
                              setting.u32PredefinedValue,
                              setting.isCurrentPredefined != 0,
                              setting.isPredefinedValid != 0,
-                             setting.settingLocation);
+                             setting.settingLocation, settingPresent, readSucceeded);
         }
     }
 
@@ -1035,6 +1065,8 @@ const char* bridge_scan_exclusion_rules(unsigned int settingId) {
             NvAPI_Status sStatus = NvAPI_DRS_GetSetting(
                 g_session, hBase, settingId, &baseSetting);
 
+            if (bStatus != NVAPI_OK || (sStatus != NVAPI_OK && sStatus != NVAPI_SETTING_NOT_FOUND))
+                warnings.push_back("Base profile query failed");
             if (bStatus == NVAPI_OK && sStatus == NVAPI_OK) {
                 std::string baseName = (baseInfo.profileName[0] == 0)
                     ? "Base Profile"
@@ -1049,6 +1081,8 @@ const char* bridge_scan_exclusion_rules(unsigned int settingId) {
                                  baseSetting.settingLocation);
                 baseJson = tmp;
             }
+        } else {
+            warnings.push_back("Base profile lookup failed");
         }
     }
 
@@ -1087,6 +1121,13 @@ const char* bridge_scan_exclusion_rules(unsigned int settingId) {
     json += baseJson;
     json += ",\"warnings\":";
     json += warningsJson;
+    json += ",\"complete\":";
+    json += warnings.empty() ? "true" : "false";
+    NvU32 driverVersion = 0;
+    NvAPI_ShortString branch = {};
+    if (NvAPI_SYS_GetDriverAndBranchVersion(&driverVersion, branch) == NVAPI_OK) {
+        json += ",\"driverVersion\":\"" + std::to_string(driverVersion) + " / " + escape_json_string(branch) + "\"";
+    }
     json += "}";
     return alloc_json(json);
 }

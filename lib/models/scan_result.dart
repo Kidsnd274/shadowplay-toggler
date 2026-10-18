@@ -5,6 +5,16 @@ import 'exclusion_rule.dart';
 /// the flattened `ExclusionRule` the UI consumes, so classification logic
 /// and reconciliation can rely on the same record without a second parse.
 class ScannedRule {
+  final bool settingPresent;
+  final bool readSucceeded;
+  bool get overrideCleared =>
+      !settingPresent ||
+      isCurrentPredefined ||
+      const {
+        'global_profile',
+        'base_profile',
+        'default_profile',
+      }.contains(settingLocation);
   final String profileName;
   final bool profileIsPredefined;
   final String appExePath;
@@ -16,6 +26,8 @@ class ScannedRule {
   final String settingLocation;
 
   const ScannedRule({
+    this.settingPresent = true,
+    this.readSucceeded = true,
     required this.profileName,
     required this.profileIsPredefined,
     required this.appExePath,
@@ -29,12 +41,17 @@ class ScannedRule {
 
   factory ScannedRule.fromJson(Map<String, dynamic> json) {
     return ScannedRule(
+      settingPresent: json['settingPresent'] as bool? ?? true,
+      readSucceeded:
+          (json['readSucceeded'] as bool? ?? true) &&
+          (json['settingPresent'] == false ||
+              _parseHex(json['currentValue']) != null),
       profileName: (json['profileName'] as String?) ?? '',
       profileIsPredefined: (json['profileIsPredefined'] as bool?) ?? false,
       appExePath: (json['appExePath'] as String?) ?? '',
       appIsPredefined: (json['appIsPredefined'] as bool?) ?? false,
-      currentValue: _parseHex(json['currentValue']),
-      predefinedValue: _parseHex(json['predefinedValue']),
+      currentValue: _parseHex(json['currentValue']) ?? 0,
+      predefinedValue: _parseHex(json['predefinedValue']) ?? 0,
       isCurrentPredefined: (json['isCurrentPredefined'] as bool?) ?? false,
       isPredefinedValid: (json['isPredefinedValid'] as bool?) ?? false,
       settingLocation: (json['settingLocation'] as String?) ?? 'unknown',
@@ -69,21 +86,27 @@ class ScannedRule {
     );
   }
 
-  static int _parseHex(dynamic raw) {
-    if (raw is int) return raw;
+  static int? _parseHex(dynamic raw) {
+    if (raw is int) return raw >= 0 && raw <= 0xffffffff ? raw : null;
     if (raw is String) {
       final cleaned = raw.startsWith('0x') || raw.startsWith('0X')
           ? raw.substring(2)
           : raw;
-      return int.tryParse(cleaned, radix: 16) ?? 0;
+      final value = int.tryParse(cleaned, radix: 16);
+      return value != null && value >= 0 && value <= 0xffffffff ? value : null;
     }
-    return 0;
+    return null;
   }
 }
 
 /// Output of [ScanService.scanProfiles]. Split into categorised buckets so
 /// the UI can hand each tab its own list without re-filtering.
 class ScanResult {
+  final List<ScannedRule> observations;
+  final Map<String, ScannedRule> managedObservations;
+  final Set<String> unknownManagedPaths;
+  final String? driverVersion;
+  final bool complete;
   final List<ExclusionRule> detectedRules;
   final List<ExclusionRule> nvidiaDefaults;
   final List<ExclusionRule> driftedManagedRules;
@@ -114,6 +137,11 @@ class ScanResult {
   final List<String> warnings;
 
   const ScanResult({
+    this.observations = const [],
+    this.managedObservations = const {},
+    this.unknownManagedPaths = const {},
+    this.driverVersion,
+    this.complete = true,
     this.detectedRules = const [],
     this.nvidiaDefaults = const [],
     this.driftedManagedRules = const [],
@@ -128,7 +156,7 @@ class ScanResult {
   });
 
   factory ScanResult.error(String message) =>
-      ScanResult(error: message);
+      ScanResult(error: message, complete: false);
 
   bool get hasError => error != null;
 }

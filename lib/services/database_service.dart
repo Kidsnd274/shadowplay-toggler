@@ -3,7 +3,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 const _dbFileName = 'managed_rules.db';
-const _dbVersion = 1;
+const _dbVersion = 2;
 
 class DatabaseService {
   Database? _db;
@@ -24,14 +24,15 @@ class DatabaseService {
   /// in Settings, which has to delete the file from outside this class.
   String? get path => _path;
 
-  Future<void> initialize() async {
+  Future<void> initialize({String? databasePath}) async {
     if (_db != null) return;
 
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
 
-    final appDir = await getApplicationSupportDirectory();
-    final dbPath = p.join(appDir.path, _dbFileName);
+    final dbPath =
+        databasePath ??
+        p.join((await getApplicationSupportDirectory()).path, _dbFileName);
     _path = dbPath;
 
     _db = await databaseFactoryFfi.openDatabase(
@@ -54,6 +55,8 @@ class DatabaseService {
         profile_was_predefined INTEGER NOT NULL DEFAULT 0,
         profile_was_created INTEGER NOT NULL DEFAULT 0,
         intended_value INTEGER NOT NULL DEFAULT 0x10000000,
+        intent_kind TEXT NOT NULL DEFAULT 'legacy',
+        attachment_path TEXT,
         previous_value INTEGER,
         driver_version TEXT,
         created_at TEXT NOT NULL,
@@ -70,7 +73,14 @@ class DatabaseService {
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
-    // Reserved for future schema migrations.
+    if (oldVersion < 2) {
+      await db.execute(
+        "ALTER TABLE managed_rules ADD COLUMN intent_kind TEXT NOT NULL DEFAULT 'legacy'",
+      );
+      await db.execute(
+        'ALTER TABLE managed_rules ADD COLUMN attachment_path TEXT',
+      );
+    }
   }
 
   Future<void> close() async {

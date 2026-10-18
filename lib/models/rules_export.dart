@@ -1,3 +1,5 @@
+import 'rule_intent.dart';
+
 /// On-disk schema for an exported managed-rules JSON document.
 ///
 /// Versioning contract:
@@ -6,7 +8,7 @@
 ///     MAY accept older schemas via explicit migrations.
 ///   * Added fields are optional (null-safe) so old exports still round-trip.
 class RulesExportDocument {
-  static const int currentSchemaVersion = 1;
+  static const int currentSchemaVersion = 2;
   static const String formatId = 'shadowplay-toggler-managed-rules';
 
   final int schemaVersion;
@@ -24,12 +26,12 @@ class RulesExportDocument {
   });
 
   Map<String, dynamic> toJson() => {
-        'schemaVersion': schemaVersion,
-        'format': format,
-        'exportedAt': exportedAt.toUtc().toIso8601String(),
-        if (appVersion != null) 'appVersion': appVersion,
-        'rules': rules.map((r) => r.toJson()).toList(),
-      };
+    'schemaVersion': schemaVersion,
+    'format': format,
+    'exportedAt': exportedAt.toUtc().toIso8601String(),
+    if (appVersion != null) 'appVersion': appVersion,
+    'rules': rules.map((r) => r.toJson()).toList(),
+  };
 
   factory RulesExportDocument.fromJson(Map<String, dynamic> json) {
     final schema = (json['schemaVersion'] as num?)?.toInt();
@@ -40,22 +42,23 @@ class RulesExportDocument {
     if (format != formatId) {
       throw FormatException('Unexpected format: "$format".');
     }
-    if (schema > currentSchemaVersion) {
+    if (schema < 1 || schema > currentSchemaVersion) {
       throw FormatException(
         'Export was created by a newer version of the app '
         '(schema v$schema, max supported v$currentSchemaVersion).',
       );
     }
     final rulesList = (json['rules'] as List<dynamic>? ?? const [])
-        .whereType<Map<String, dynamic>>()
-        .map(RulesExportEntry.fromJson)
+        .map(
+          (entry) => RulesExportEntry.fromJson(entry as Map<String, dynamic>),
+        )
         .toList();
     return RulesExportDocument(
       schemaVersion: schema,
       format: format,
       exportedAt:
           DateTime.tryParse(json['exportedAt'] as String? ?? '') ??
-              DateTime.now().toUtc(),
+          DateTime.now().toUtc(),
       appVersion: json['appVersion'] as String?,
       rules: rulesList,
     );
@@ -69,6 +72,8 @@ class RulesExportEntry {
   final String profileName;
   final bool profileWasPredefined;
   final int intendedValue;
+  final RuleIntent intentKind;
+  final String? attachmentPath;
 
   const RulesExportEntry({
     required this.exePath,
@@ -76,16 +81,20 @@ class RulesExportEntry {
     required this.profileName,
     required this.profileWasPredefined,
     required this.intendedValue,
+    this.intentKind = RuleIntent.explicit,
+    this.attachmentPath,
   });
 
   Map<String, dynamic> toJson() => {
-        'exePath': exePath,
-        'exeName': exeName,
-        'profileName': profileName,
-        'profileWasPredefined': profileWasPredefined,
-        'intendedValue':
-            '0x${intendedValue.toRadixString(16).toUpperCase().padLeft(8, '0')}',
-      };
+    'exePath': exePath,
+    'exeName': exeName,
+    'profileName': profileName,
+    'profileWasPredefined': profileWasPredefined,
+    'intentKind': intentKind.name,
+    'attachmentPath': attachmentPath,
+    'intendedValue':
+        '0x${intendedValue.toRadixString(16).toUpperCase().padLeft(8, '0')}',
+  };
 
   factory RulesExportEntry.fromJson(Map<String, dynamic> json) {
     final exePath = json['exePath'] as String?;
@@ -96,9 +105,10 @@ class RulesExportEntry {
       exePath: exePath,
       exeName: (json['exeName'] as String?) ?? _basename(exePath),
       profileName: (json['profileName'] as String?) ?? _basename(exePath),
-      profileWasPredefined:
-          (json['profileWasPredefined'] as bool?) ?? false,
+      profileWasPredefined: (json['profileWasPredefined'] as bool?) ?? false,
       intendedValue: _parseIntendedValue(json['intendedValue']),
+      intentKind: parseRuleIntent(json['intentKind'] as String?),
+      attachmentPath: json['attachmentPath'] as String?,
     );
   }
 
@@ -113,12 +123,13 @@ class RulesExportEntry {
   /// user their file was malformed.
   static int _parseIntendedValue(dynamic v) {
     if (v == null) return 0x10000000;
-    if (v is int) return v;
+    if (v is int && v >= 0 && v <= 0xffffffff) return v;
     if (v is String) {
-      final cleaned =
-          v.startsWith('0x') || v.startsWith('0X') ? v.substring(2) : v;
+      final cleaned = v.startsWith('0x') || v.startsWith('0X')
+          ? v.substring(2)
+          : v;
       final parsed = int.tryParse(cleaned, radix: 16);
-      if (parsed == null) {
+      if (parsed == null || parsed < 0 || parsed > 0xffffffff) {
         throw FormatException(
           'intendedValue "$v" is not a valid 32-bit hex integer.',
         );
@@ -131,8 +142,7 @@ class RulesExportEntry {
   }
 
   static String _basename(String path) {
-    final idx =
-        path.lastIndexOf(RegExp(r'[\\/]'));
+    final idx = path.lastIndexOf(RegExp(r'[\\/]'));
     return idx < 0 ? path : path.substring(idx + 1);
   }
 }
